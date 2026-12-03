@@ -10072,7 +10072,6 @@ window.mostrarModalPacienteDuplicado = function (info) {
 // ============================================================================
 window.LISTA_PSICOTROPICOS_HEP = [
     "alprazolam",
-    "buprenorfina",
     "clonazepam",
     "diazepam",
     "lorazepam",
@@ -10083,6 +10082,7 @@ window.LISTA_PSICOTROPICOS_HEP = [
 
 window.LISTA_ESTUPEFACIENTES_HEP = [
     "fentanilo",
+    "buprenorfina",
     "metadona",
     "morfina",
     "petidina",
