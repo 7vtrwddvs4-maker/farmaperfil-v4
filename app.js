@@ -10066,3 +10066,877 @@ window.mostrarModalPacienteDuplicado = function (info) {
         modal.classList.add("show");
     });
 };
+
+// ============================================================================
+// 27. CONTROL DE PSICOTRÓPICOS (AMARILLO) Y ESTUPEFACIENTES (VERDE) + RECETAS
+// ============================================================================
+window.LISTA_PSICOTROPICOS_HEP = [
+    "alprazolam",
+    "buprenorfina",
+    "clonazepam",
+    "diazepam",
+    "lorazepam",
+    "metilfenidato",
+    "midazolam",
+    "modafinilo"
+];
+
+window.LISTA_ESTUPEFACIENTES_HEP = [
+    "fentanilo",
+    "metadona",
+    "morfina",
+    "petidina",
+    "ketamina",
+    "fenobarbital",
+    "remifentanilo"
+];
+
+window.detectarTipoControlado = function (nombreMedRaw) {
+    const medNorm = window.quitarTildes((nombreMedRaw || "").toLowerCase().trim());
+    if (!medNorm) return null;
+    if (window.LISTA_ESTUPEFACIENTES_HEP.some(k => medNorm.includes(k))) return "ESTUPEFACIENTE";
+    if (window.LISTA_PSICOTROPICOS_HEP.some(k => medNorm.includes(k))) return "PSICOTROPICO";
+    return null;
+};
+
+window.obtenerFechaLocalISO = function (fechaObj = new Date()) {
+    const y = fechaObj.getFullYear();
+    const m = String(fechaObj.getMonth() + 1).padStart(2, "0");
+    const d = String(fechaObj.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+};
+
+window.calcularDiffDiasLocalISO = function (isoInicio, isoFin) {
+    if (!isoInicio || !isoFin) return 0;
+    const p1 = String(isoInicio).split("-").map(Number);
+    const p2 = String(isoFin).split("-").map(Number);
+    if (p1.length !== 3 || p2.length !== 3) return 0;
+    const f1 = new Date(p1[0], p1[1] - 1, p1[2]);
+    const f2 = new Date(p2[0], p2[1] - 1, p2[2]);
+    const diff = Math.round((f2.getTime() - f1.getTime()) / 86400000);
+    return isNaN(diff) ? 0 : Math.max(0, diff);
+};
+
+window.obtenerClaveControlado = function (rowId, medNombreRaw) {
+    const medNorm = window.quitarTildes((medNombreRaw || "").toLowerCase().trim());
+    return `CTRL|${rowId}|${medNorm}`;
+};
+
+window.obtenerRegistroControladoFila = function (rowId, medNombreRaw) {
+    if (!window.medicamentosPendientes) return null;
+    const claveExacta = window.obtenerClaveControlado(rowId, medNombreRaw);
+    if (window.medicamentosPendientes[claveExacta]) return window.medicamentosPendientes[claveExacta];
+
+    // Respaldo si cambió levemente el formato del nombre en la misma fila
+    const prefijo = `CTRL|${rowId}|`;
+    const keyEncontrada = Object.keys(window.medicamentosPendientes).find(k => k.startsWith(prefijo));
+    if (keyEncontrada) {
+        const reg = window.medicamentosPendientes[keyEncontrada];
+        const tipoActual = window.detectarTipoControlado(medNombreRaw);
+        if (reg && reg.tipoControlado === tipoActual) return reg;
+    }
+    return null;
+};
+
+window.limpiarRegistrosControladosFila = function (rowId) {
+    if (!window.medicamentosPendientes) return;
+    const prefijo = `CTRL|${rowId}|`;
+    Object.keys(window.medicamentosPendientes).forEach(k => {
+        if (k.startsWith(prefijo)) delete window.medicamentosPendientes[k];
+    });
+};
+
+window.evaluarVigenciaControladoFila = function (rowId, medNombreRaw, colEvaluar = null) {
+    const tipo = window.detectarTipoControlado(medNombreRaw);
+    if (!tipo) return null;
+
+    const colObj = colEvaluar !== null && colEvaluar !== undefined
+        ? colEvaluar
+        : (typeof window.obtenerColumnaDiaActivaGrilla === "function" ? window.obtenerColumnaDiaActivaGrilla() : 0);
+
+    const reg = window.obtenerRegistroControladoFila(rowId, medNombreRaw);
+
+    if (!reg) {
+        return {
+            tipo,
+            estado: "SIN_REGISTRO",
+            puedeDespachar: false,
+            reg: null,
+            colObj
+        };
+    }
+
+    if (reg.estado === "CTRL_SIN_RECETA" || !reg.folio || !reg.diasReceta || reg.diasReceta <= 0) {
+        return {
+            tipo,
+            estado: "SIN_RECETA",
+            puedeDespachar: false,
+            reg,
+            colObj
+        };
+    }
+
+    const hoyISO = window.obtenerFechaLocalISO();
+    const colInicio = typeof reg.colInicio === "number" ? reg.colInicio : 0;
+    const colDiff = Math.max(0, colObj - colInicio);
+    const calDiff = window.calcularDiffDiasLocalISO(reg.fechaInicio, hoyISO);
+
+    // Toma el mayor avance entre columnas de arrastre y días calendario reales desde la fecha de inicio
+    const transcurridos = Math.max(colDiff, calDiff);
+    const diaCurso = transcurridos + 1;
+    const diasRestantesPostHoy = reg.diasReceta - diaCurso;
+    const vencida = diaCurso > reg.diasReceta;
+
+    return {
+        tipo,
+        estado: vencida ? "VENCIDA" : "VIGENTE",
+        puedeDespachar: !vencida,
+        diaCurso,
+        diasReceta: reg.diasReceta,
+        diasRestantesPostHoy: Math.max(0, diasRestantesPostHoy),
+        esUltimoDia: !vencida && diasRestantesPostHoy === 0,
+        folio: reg.folio,
+        fechaInicio: reg.fechaInicio,
+        reg,
+        colObj
+    };
+};
+
+// ============================================================================
+// MODAL NATIVO DE RECETA CONTROLADA (PSICOTRÓPICO / ESTUPEFACIENTE)
+// ============================================================================
+window.abrirModalRecetaControlada = function (fila, opciones = {}) {
+    if (!fila) return Promise.resolve(null);
+
+    const rowId = fila.dataset.row;
+    const inputs = fila.querySelectorAll("input");
+    const medNombre = (inputs[0]?.value || "").trim();
+    const tipo = window.detectarTipoControlado(medNombre);
+    if (!tipo) return Promise.resolve(null);
+
+    const colDestino = opciones.colDestino !== undefined && opciones.colDestino !== null
+        ? opciones.colDestino
+        : (typeof window.obtenerColumnaDiaActivaGrilla === "function" ? window.obtenerColumnaDiaActivaGrilla() : 0);
+
+    const regPrevio = window.obtenerRegistroControladoFila(rowId, medNombre);
+    const evActual = window.evaluarVigenciaControladoFila(rowId, medNombre, colDestino);
+    const esRenovacion = opciones.esRenovacion === true || evActual?.estado === "VENCIDA";
+
+    return new Promise((resolve) => {
+        let modal = document.getElementById("modal-receta-controlada");
+        if (!modal) {
+            modal = document.createElement("div");
+            modal.id = "modal-receta-controlada";
+            modal.className = "modal-overlay";
+            modal.style.cssText = "z-index: 999999999; display: none;";
+            modal.innerHTML = `
+                <div class="modal-container ctrl-modal-box" style="width: 580px; max-width: 95vw; gap: 15px;">
+                    <div class="modal-header" style="justify-content: space-between; align-items: center; border-bottom: 1px solid var(--glass-border); padding-bottom: 12px;">
+                        <div style="display: flex; align-items: center; gap: 13px;">
+                            <span id="ctrl-icono-header" class="material-icons-round icon" style="font-size: 36px; padding: 10px; border-radius: 50%;">receipt_long</span>
+                            <div>
+                                <div class="badge-container" style="margin-bottom: 4px;">
+                                    <span id="ctrl-badge-tipo" class="badge">CONTROLADO</span>
+                                    <span id="ctrl-badge-sub" class="badge ctrl-badge-sub">RECETA RETENIDA / CHEQUE</span>
+                                </div>
+                                <div id="ctrl-titulo-med" style="font-size: 18px; font-weight: 900; color: var(--text-main); text-transform: uppercase;"></div>
+                            </div>
+                        </div>
+                        <button type="button" id="ctrl-btn-cerrar-x" style="background: rgba(255,82,82,0.15); color: var(--accent-red); border: none; border-radius: 50%; width: 34px; height: 34px; cursor: pointer; display: flex; align-items: center; justify-content: center;">
+                            <span class="material-icons-round">close</span>
+                        </button>
+                    </div>
+
+                    <div id="ctrl-banner-aviso" class="ctrl-banner-aviso" style="display: none;"></div>
+
+                    <div class="ctrl-form-panel">
+                        <div style="display: grid; grid-template-columns: 1.3fr 1fr; gap: 12px;">
+                            <div>
+                                <label class="ctrl-lbl">N° de Folio de Receta *</label>
+                                <input type="text" id="ctrl-input-folio" class="login-input" placeholder="Ej: 458921" autocomplete="off" style="margin: 0; padding: 10px 12px; font-size: 15px;">
+                            </div>
+                            <div>
+                                <label class="ctrl-lbl">Vigencia (Días de Receta) *</label>
+                                <input type="number" id="ctrl-input-dias" class="login-input" placeholder="Ej: 5" min="1" max="90" autocomplete="off" style="margin: 0; padding: 10px 12px; font-size: 15px;">
+                            </div>
+                        </div>
+
+                        <div class="ctrl-atajos-dias">
+                            <span style="font-size: 10.5px; font-weight: 800; color: var(--text-muted); text-transform: uppercase;">Días rápidos:</span>
+                            <button type="button" data-dias="1">1d</button>
+                            <button type="button" data-dias="3">3d</button>
+                            <button type="button" data-dias="5">5d</button>
+                            <button type="button" data-dias="7">7d</button>
+                            <button type="button" data-dias="10">10d</button>
+                            <button type="button" data-dias="15">15d</button>
+                            <button type="button" data-dias="30">30d</button>
+                        </div>
+
+                        <div style="display: grid; grid-template-columns: 1fr 1.2fr; gap: 12px; align-items: center; margin-top: 4px;">
+                            <div>
+                                <label class="ctrl-lbl">Fecha de Inicio de Receta</label>
+                                <input type="date" id="ctrl-input-fecha" class="login-input" style="margin: 0; padding: 8px 10px; font-size: 13px;">
+                            </div>
+                            <div id="ctrl-preview-vencimiento" class="ctrl-preview-vencimiento">
+                                Ingrese la duración en días para proyectar el término de la receta.
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="modal-actions" style="margin-top: 4px; gap: 10px;">
+                        <button type="button" id="ctrl-btn-sin-receta" class="btn-entendido ctrl-btn-sin-receta" style="flex: 1;">
+                            🚫 NO TIENE RECETA
+                        </button>
+                        <button type="button" id="ctrl-btn-guardar" class="btn-validar" style="flex: 1.4; display: flex; align-items: center; justify-content: center; gap: 6px;">
+                            <span class="material-icons-round" style="font-size: 18px;">verified</span>
+                            <span id="ctrl-txt-guardar">REGISTRAR RECETA</span>
+                        </button>
+                    </div>
+                </div>
+            `;
+            document.body.appendChild(modal);
+        }
+
+        const esEstup = tipo === "ESTUPEFACIENTE";
+        const colorIcono = esEstup ? "#00c853" : "#eab308";
+        const bgIcono = esEstup ? "rgba(0, 230, 118, 0.16)" : "rgba(250, 204, 21, 0.2)";
+
+        const icono = document.getElementById("ctrl-icono-header");
+        icono.style.color = colorIcono;
+        icono.style.background = bgIcono;
+
+        const badgeTipo = document.getElementById("ctrl-badge-tipo");
+        badgeTipo.textContent = esEstup ? "ESTUPEFACIENTE" : "PSICOTRÓPICO";
+        badgeTipo.style.background = esEstup ? "#16a34a" : "#eab308";
+        badgeTipo.style.color = esEstup ? "#ffffff" : "#000000";
+
+        const badgeSub = document.getElementById("ctrl-badge-sub");
+        badgeSub.textContent = esRenovacion ? "RENOVACIÓN DE RECETA" : "CONTROL DE FOLIO Y VIGENCIA";
+
+        document.getElementById("ctrl-titulo-med").textContent = medNombre;
+
+        const banner = document.getElementById("ctrl-banner-aviso");
+        if (evActual?.estado === "VENCIDA" && regPrevio?.folio) {
+            banner.style.display = "block";
+            banner.innerHTML = `⌛ <b>RECETA ANTERIOR VENCIDA:</b> El Folio <b>${regPrevio.folio}</b> (${regPrevio.diasReceta} días desde ${regPrevio.fechaInicio}) llegó a término. Ingrese el nuevo folio o marque <b>No tiene receta</b> para no despachar hoy.`;
+        } else if (evActual?.estado === "SIN_RECETA") {
+            banner.style.display = "block";
+            banner.innerHTML = `🚫 <b>SIN RECETA REGISTRADA:</b> Mientras no se ingrese el folio de la receta retenida/cheque, el sistema no marcará unidades para el día de tratamiento.`;
+        } else {
+            banner.style.display = "none";
+        }
+
+        const inpFolio = document.getElementById("ctrl-input-folio");
+        const inpDias = document.getElementById("ctrl-input-dias");
+        const inpFecha = document.getElementById("ctrl-input-fecha");
+        const preview = document.getElementById("ctrl-preview-vencimiento");
+
+        const hoyISO = window.obtenerFechaLocalISO();
+        inpFolio.value = (!esRenovacion && regPrevio?.folio) ? regPrevio.folio : "";
+        inpDias.value = (!esRenovacion && regPrevio?.diasReceta) ? regPrevio.diasReceta : "";
+        inpFecha.value = (!esRenovacion && regPrevio?.fechaInicio) ? regPrevio.fechaInicio : hoyISO;
+
+        const actualizarPreview = () => {
+            const dVal = parseInt(inpDias.value, 10);
+            const fVal = inpFecha.value || hoyISO;
+            if (!dVal || dVal <= 0) {
+                preview.innerHTML = `Ingrese la duración en días para proyectar el término de la receta.`;
+                return;
+            }
+            const partes = fVal.split("-").map(Number);
+            const fechaFin = new Date(partes[0], partes[1] - 1, partes[2]);
+            fechaFin.setDate(fechaFin.getDate() + (dVal - 1));
+            const finStr = fechaFin.toLocaleDateString("es-CL");
+            preview.innerHTML = `Rige desde <b>${new Date(partes[0], partes[1] - 1, partes[2]).toLocaleDateString("es-CL")}</b> por <b>${dVal} día(s)</b>.<br>Último día cubierto: <b>${finStr}</b>.`;
+        };
+
+        inpDias.oninput = actualizarPreview;
+        inpFecha.onchange = actualizarPreview;
+        actualizarPreview();
+
+        modal.querySelectorAll(".ctrl-atajos-dias button").forEach(btnD => {
+            btnD.onclick = () => {
+                inpDias.value = btnD.dataset.dias;
+                actualizarPreview();
+                if (!inpFolio.value.trim()) inpFolio.focus();
+            };
+        });
+
+        document.getElementById("ctrl-txt-guardar").textContent = esRenovacion
+            ? "REGISTRAR NUEVA RECETA"
+            : "REGISTRAR RECETA";
+
+        const cerrarModalYResolver = (resultado) => {
+            document.removeEventListener("keydown", onKeyCtrl);
+            modal.classList.remove("show");
+            setTimeout(() => {
+                modal.style.display = "none";
+                resolve(resultado);
+            }, 200);
+        };
+
+        const guardarEstadoControlado = (registro) => {
+            window.limpiarRegistrosControladosFila(rowId);
+            const clave = window.obtenerClaveControlado(rowId, medNombre);
+            window.medicamentosPendientes[clave] = registro;
+
+            // Respaldo inmediato en localStorage
+            const idCamaFallback = ((document.getElementById("servicio")?.value || "sin") + "_" + (document.getElementById("cama")?.value || "sincama")).toLowerCase().replace(/\s+/g, "_");
+            const rutAct = document.getElementById("rut")?.value.trim() || idCamaFallback;
+            localStorage.setItem("pendientes_" + rutAct, JSON.stringify(window.medicamentosPendientes));
+            localStorage.setItem("pendientes_" + idCamaFallback, JSON.stringify(window.medicamentosPendientes));
+
+            window.aplicarControladosEnGrilla();
+            window.renderizarSidebarControlados();
+            if (typeof window.programarAutoguardado === "function") window.programarAutoguardado();
+        };
+
+        const accionRegistrar = () => {
+            const folio = inpFolio.value.trim().toUpperCase();
+            const diasReceta = parseInt(inpDias.value, 10);
+            const fechaInicio = inpFecha.value || hoyISO;
+
+            if (!folio) {
+                alert("⚠️ Ingrese el N° de Folio de la receta retenida / cheque (o presione 'No tiene receta').");
+                inpFolio.focus();
+                return;
+            }
+            if (isNaN(diasReceta) || diasReceta <= 0) {
+                alert("⚠️ Ingrese por cuántos días está emitida la receta.");
+                inpDias.focus();
+                return;
+            }
+
+            const historialFolios = Array.isArray(regPrevio?.historialFolios) ? [...regPrevio.historialFolios] : [];
+            if (regPrevio?.folio && regPrevio.folio !== folio) {
+                historialFolios.push({
+                    folio: regPrevio.folio,
+                    diasReceta: regPrevio.diasReceta,
+                    fechaInicio: regPrevio.fechaInicio
+                });
+            }
+
+            const registroNuevo = {
+                esRecetaControlada: true,
+                tipoControlado: tipo,
+                estado: "CTRL_VIGENTE",
+                rowId: String(rowId),
+                medicamento: medNombre,
+                folio,
+                diasReceta,
+                fechaInicio,
+                colInicio: colDestino,
+                historialFolios
+            };
+
+            guardarEstadoControlado(registroNuevo);
+
+            // Si no estamos dentro del modal de conciliación, recalcular hoy o saltar el cursor a Dosis
+            if (!opciones.desdeConciliacion) {
+                const celdaHoy = inputs[5 + colDestino];
+                if (celdaHoy && celdaHoy.dataset.sinRecetaControlado === "true") {
+                    delete celdaHoy.dataset.sinRecetaControlado;
+                    delete celdaHoy.dataset.manual;
+                    celdaHoy.placeholder = "";
+                }
+                if (inputs[3]?.value.trim()) {
+                    inputs[3].dispatchEvent(new Event("change", { bubbles: true }));
+                } else if (inputs[2]) {
+                    setTimeout(() => inputs[2].focus(), 60);
+                }
+            }
+
+            window.mostrarToastFarmacia(
+                `<b>${medNombre}</b> · Folio <b>${folio}</b> registrado por <b>${diasReceta} día(s)</b>.`,
+                esEstup ? "🟢 Receta Estupefaciente Registrada" : "🟡 Receta Psicotrópico Registrada"
+            );
+            cerrarModalYResolver({ accion: "REGISTRADA", registro: registroNuevo });
+        };
+
+        const accionSinReceta = () => {
+            const registroSin = {
+                esRecetaControlada: true,
+                tipoControlado: tipo,
+                estado: "CTRL_SIN_RECETA",
+                rowId: String(rowId),
+                medicamento: medNombre,
+                folio: "",
+                diasReceta: 0,
+                fechaInicio: hoyISO,
+                colInicio: colDestino,
+                historialFolios: Array.isArray(regPrevio?.historialFolios) ? regPrevio.historialFolios : []
+            };
+
+            guardarEstadoControlado(registroSin);
+
+            // Asegurar que no quede estampado el número en el día activo
+            if (!opciones.desdeConciliacion) {
+                const celdaHoy = inputs[5 + colDestino];
+                if (celdaHoy) {
+                    const btnCheck = celdaHoy.nextElementSibling;
+                    if (!btnCheck || !btnCheck.classList.contains("ticked")) {
+                        celdaHoy.value = "";
+                        celdaHoy.placeholder = "S/R";
+                        celdaHoy.dataset.sinRecetaControlado = "true";
+                        celdaHoy.dataset.manual = "true";
+                        window.syncCheckUI(celdaHoy);
+                    }
+                }
+            }
+
+            window.mostrarToastFarmacia(
+                `<b>${medNombre}</b> marcado <b>Sin Receta</b>. No se estamparán unidades hasta ingresar el folio.`,
+                "🚫 Receta Pendiente"
+            );
+            cerrarModalYResolver({ accion: "SIN_RECETA", registro: registroSin });
+        };
+
+        const onKeyCtrl = (e) => {
+            if (e.key === "Escape") {
+                if (!regPrevio) accionSinReceta();
+                else cerrarModalYResolver({ accion: "CANCELADO" });
+            } else if (e.key === "Enter" && (e.target === inpFolio || e.target === inpDias)) {
+                e.preventDefault();
+                if (e.target === inpFolio && !inpDias.value.trim()) {
+                    inpDias.focus();
+                } else {
+                    accionRegistrar();
+                }
+            }
+        };
+
+        document.addEventListener("keydown", onKeyCtrl);
+        document.getElementById("ctrl-btn-guardar").onclick = accionRegistrar;
+        document.getElementById("ctrl-btn-sin-receta").onclick = accionSinReceta;
+        document.getElementById("ctrl-btn-cerrar-x").onclick = () => {
+            if (!regPrevio) accionSinReceta();
+            else cerrarModalYResolver({ accion: "CANCELADO" });
+        };
+
+        modal.style.display = "flex";
+        void modal.offsetHeight;
+        modal.classList.add("show");
+        setTimeout(() => inpFolio.focus(), 60);
+    });
+};
+
+// ============================================================================
+// PINTADO DE CELDAS EN GRILLA (AMARILLO PSICOTRÓPICO / VERDE ESTUPEFACIENTE)
+// ============================================================================
+window.aplicarControladosEnGrilla = function () {
+    const colActiva = typeof window.obtenerColumnaDiaActivaGrilla === "function" ? window.obtenerColumnaDiaActivaGrilla() : 0;
+
+    document.querySelectorAll("#grillaFila tr").forEach(fila => {
+        const rowId = fila.dataset.row;
+        const inputs = fila.querySelectorAll("input");
+        const tdFarmaco = fila.children[0];
+        if (!tdFarmaco || !inputs[0]) return;
+
+        const medNombre = inputs[0].value.trim();
+        const tipo = window.detectarTipoControlado(medNombre);
+
+        // Limpiar estado visual previo
+        tdFarmaco.classList.remove("celda-psicotropico", "celda-estupefaciente");
+        const badgeExistente = tdFarmaco.querySelector(".btn-badge-controlado");
+
+        if (!tipo) {
+            if (badgeExistente) badgeExistente.remove();
+            window.limpiarRegistrosControladosFila(rowId);
+            for (let d = 5; d < inputs.length; d++) {
+                if (inputs[d]?.dataset.sinRecetaControlado === "true") {
+                    delete inputs[d].dataset.sinRecetaControlado;
+                    inputs[d].placeholder = "";
+                }
+            }
+            return;
+        }
+
+        // Aplicar color amarillo (psicotrópico) o verde (estupefaciente)
+        tdFarmaco.classList.add(tipo === "ESTUPEFACIENTE" ? "celda-estupefaciente" : "celda-psicotropico");
+
+        const ev = window.evaluarVigenciaControladoFila(rowId, medNombre, colActiva);
+        let btnBadge = badgeExistente;
+        if (!btnBadge) {
+            btnBadge = document.createElement("button");
+            btnBadge.type = "button";
+            btnBadge.tabIndex = -1;
+            btnBadge.className = "btn-badge-controlado";
+            tdFarmaco.appendChild(btnBadge);
+        }
+
+        btnBadge.onclick = (e) => {
+            e.stopPropagation();
+            window.abrirModalRecetaControlada(fila, {
+                colDestino: colActiva,
+                esRenovacion: ev?.estado === "VENCIDA"
+            });
+        };
+
+        if (ev?.estado === "VIGENTE") {
+            const diasTxt = ev.esUltimoDia ? "Último día" : `${ev.diasRestantesPostHoy}d rest.`;
+            btnBadge.textContent = `F:${ev.folio} · ${ev.diaCurso}/${ev.diasReceta}d`;
+            btnBadge.className = `btn-badge-controlado ${ev.esUltimoDia ? "badge-ctrl-ultimo" : "badge-ctrl-ok"}`;
+            btnBadge.title = `${tipo} · Folio ${ev.folio} · Día ${ev.diaCurso} de ${ev.diasReceta} (${diasTxt}). Clic para editar o renovar.`;
+
+            const celdaHoy = inputs[5 + colActiva];
+            if (celdaHoy && celdaHoy.dataset.sinRecetaControlado === "true") {
+                delete celdaHoy.dataset.sinRecetaControlado;
+                celdaHoy.placeholder = "";
+            }
+        } else if (ev?.estado === "VENCIDA") {
+            btnBadge.textContent = "VENCIDA";
+            btnBadge.className = "btn-badge-controlado badge-ctrl-alerta";
+            btnBadge.title = `Receta Folio ${ev.folio} vencida (${ev.diasReceta} días cumplidos). Clic para ingresar nueva receta.`;
+        } else {
+            btnBadge.textContent = "SIN RECETA";
+            btnBadge.className = "btn-badge-controlado badge-ctrl-alerta";
+            btnBadge.title = `${tipo} sin folio registrado. Clic para ingresar receta retenida/cheque.`;
+
+            const celdaHoy = inputs[5 + colActiva];
+            if (celdaHoy) {
+                const btnCheck = celdaHoy.nextElementSibling;
+                if (!btnCheck || !btnCheck.classList.contains("ticked")) {
+                    if (ev?.estado === "SIN_RECETA") {
+                        celdaHoy.value = "";
+                        celdaHoy.placeholder = "S/R";
+                        celdaHoy.dataset.sinRecetaControlado = "true";
+                        celdaHoy.dataset.manual = "true";
+                        window.syncCheckUI(celdaHoy);
+                    }
+                }
+            }
+        }
+    });
+};
+
+// ============================================================================
+// PANEL LATERAL DE CONTROLADOS (TARJETAS CON FOLIO Y DÍAS RESTANTES)
+// ============================================================================
+window.renderizarSidebarControlados = function () {
+    const contenedor = document.getElementById("sidebar-saldos-content");
+    if (!contenedor) return;
+
+    const prev = document.getElementById("panel-controlados-sidebar");
+    if (prev) prev.remove();
+
+    const colActiva = typeof window.obtenerColumnaDiaActivaGrilla === "function" ? window.obtenerColumnaDiaActivaGrilla() : 0;
+    let htmlCards = "";
+    let hayControlados = false;
+
+    document.querySelectorAll("#grillaFila tr").forEach(fila => {
+        const rowId = fila.dataset.row;
+        const medNombre = (fila.querySelectorAll("input")[0]?.value || "").trim();
+        const tipo = window.detectarTipoControlado(medNombre);
+        if (!tipo) return;
+
+        hayControlados = true;
+        const ev = window.evaluarVigenciaControladoFila(rowId, medNombre, colActiva);
+        const esEstup = tipo === "ESTUPEFACIENTE";
+        const colorTipo = esEstup ? "#16a34a" : "#eab308";
+        const textoTipoBadge = esEstup ? "ESTUPEFACIENTE" : "PSICOTRÓPICO";
+        const txtColorTipoBadge = esEstup ? "#ffffff" : "#000000";
+
+        let estadoHTML = "";
+        let btnTexto = "EDITAR";
+        let colorEstadoBorde = colorTipo;
+
+        if (ev?.estado === "VIGENTE") {
+            const alertaUltimo = ev.esUltimoDia
+                ? `<span style="color:#ff9800; font-weight:900;">⚠️ Último día (solicitar nueva mañana)</span>`
+                : `Quedan <b style="color: var(--accent-green);">${ev.diasRestantesPostHoy} día(s)</b> después de hoy`;
+            estadoHTML = `
+                <div style="font-size:11.5px; color:var(--text-main); margin-top:6px;">
+                    Folio: <b style="color:var(--accent-blue);">${ev.folio}</b> · Día <b>${ev.diaCurso} de ${ev.diasReceta}</b>
+                </div>
+                <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">${alertaUltimo}</div>
+            `;
+        } else if (ev?.estado === "VENCIDA") {
+            colorEstadoBorde = "var(--accent-red)";
+            btnTexto = "RENOVAR";
+            estadoHTML = `
+                <div style="font-size:11.5px; color:var(--accent-red); font-weight:900; margin-top:6px;">
+                    ⌛ RECETA VENCIDA (Folio ${ev.folio} · ${ev.diasReceta}d)
+                </div>
+                <div style="font-size:10.5px; color:var(--text-muted); margin-top:2px;">No se marcarán unidades hasta renovar.</div>
+            `;
+        } else {
+            colorEstadoBorde = "var(--accent-red)";
+            btnTexto = "INGRESAR";
+            estadoHTML = `
+                <div style="font-size:11.5px; color:var(--accent-red); font-weight:900; margin-top:6px;">
+                    🚫 SIN RECETA RETENIDA
+                </div>
+                <div style="font-size:10.5px; color:var(--text-muted); margin-top:2px;">Despacho bloqueado hasta registrar folio.</div>
+            `;
+        }
+
+        htmlCards += `
+            <div class="nutricion-item ctrl-sidebar-card" style="border-left: 5px solid ${colorEstadoBorde}; display: block; margin-bottom: 12px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                    <span class="nutricion-info" style="text-transform:uppercase;">${medNombre}</span>
+                    <span class="badge" style="background:${colorTipo}; color:${txtColorTipoBadge}; font-size:9px; padding:3px 6px; border-radius:4px;">${textoTipoBadge}</span>
+                </div>
+                <div style="display:flex; justify-content:space-between; align-items:flex-end; gap:8px;">
+                    <div style="flex:1;">${estadoHTML}</div>
+                    <button type="button" onclick="window.abrirModalRecetaControlada(document.querySelector('#grillaFila tr[data-row=\\'${rowId}\\']'))" style="background: rgba(64,196,255,0.16); color: var(--accent-blue); border: 1px solid var(--accent-blue); padding: 5px 9px; border-radius: 6px; font-size: 10px; font-weight: 900; cursor: pointer; flex-shrink:0;">
+                        ${btnTexto}
+                    </button>
+                </div>
+            </div>
+        `;
+    });
+
+    if (hayControlados) {
+        // Ocultar mensaje vacío de "Escriba un fármaco multidosis..." si estaba visible
+        const placeholderVacio = Array.from(contenedor.children).find(el =>
+            el.tagName === "DIV" && !el.id && el.textContent.includes("Escriba un fármaco multidosis")
+        );
+        if (placeholderVacio) placeholderVacio.style.display = "none";
+
+        const divPanel = document.createElement("div");
+        divPanel.id = "panel-controlados-sidebar";
+        divPanel.innerHTML = htmlCards;
+
+        const panelPend = document.getElementById("panel-pendientes");
+        if (panelPend && panelPend.nextSibling) {
+            contenedor.insertBefore(divPanel, panelPend.nextSibling);
+        } else {
+            contenedor.insertBefore(divPanel, contenedor.firstChild);
+        }
+    }
+};
+
+// ============================================================================
+// INTEGRACIÓN CON CÁLCULO, ESCÁNER, LIMPIEZA Y ARRASTRE DE DÍAS (CONCILIACIÓN)
+// ============================================================================
+
+// 1. Bloquear cálculo automático de unidades si el controlado no tiene receta vigente
+const _calcularDosisBaseControlados = window.calcularDosisFila;
+window.calcularDosisFila = function (medTexto, viaTexto, dosisTexto, posoTexto, factorDias, rowId = null) {
+    if (rowId !== null && rowId !== undefined) {
+        const ev = window.evaluarVigenciaControladoFila(rowId, medTexto);
+        if (ev && !ev.puedeDespachar) {
+            return "";
+        }
+    }
+    return _calcularDosisBaseControlados(medTexto, viaTexto, dosisTexto, posoTexto, factorDias, rowId);
+};
+
+// 2. Preservar registros CTRL| al correr escanearRestringidos y refrescar colores
+const _escanearRestringidosBaseCtrl = window.escanearRestringidos;
+window.escanearRestringidos = function (filaEditada = null) {
+    const respaldoCtrl = {};
+    if (window.medicamentosPendientes) {
+        Object.keys(window.medicamentosPendientes).forEach(k => {
+            if (k.startsWith("CTRL|") || window.medicamentosPendientes[k]?.esRecetaControlada) {
+                respaldoCtrl[k] = window.medicamentosPendientes[k];
+            }
+        });
+    }
+
+    if (typeof _escanearRestringidosBaseCtrl === "function") {
+        _escanearRestringidosBaseCtrl(filaEditada);
+    }
+
+    // Restaurar solo los registros de filas que siguen teniendo ese medicamento controlado
+    document.querySelectorAll("#grillaFila tr").forEach(f => {
+        const rId = f.dataset.row;
+        const mTxt = (f.querySelectorAll("input")[0]?.value || "").trim();
+        if (window.detectarTipoControlado(mTxt)) {
+            const clave = window.obtenerClaveControlado(rId, mTxt);
+            if (respaldoCtrl[clave]) {
+                window.medicamentosPendientes[clave] = respaldoCtrl[clave];
+            } else {
+                const prefijo = `CTRL|${rId}|`;
+                const kAlt = Object.keys(respaldoCtrl).find(k => k.startsWith(prefijo));
+                if (kAlt) window.medicamentosPendientes[clave] = respaldoCtrl[kAlt];
+            }
+        }
+    });
+
+    window.aplicarControladosEnGrilla();
+    window.renderizarSidebarControlados();
+};
+
+// 3. Mantener actualizado el panel lateral de controlados cada vez que se refresca el sidebar
+const _actualizarSidebarPendBaseCtrl = window.actualizarSidebarPendientes;
+window.actualizarSidebarPendientes = function () {
+    if (typeof _actualizarSidebarPendBaseCtrl === "function") {
+        _actualizarSidebarPendBaseCtrl();
+    }
+    window.renderizarSidebarControlados();
+};
+
+// 4. Limpiar clases y badges de controlados al vaciar o cambiar cama
+const _limpiarPerfilBaseCtrl = window.limpiarFormularioPerfil;
+window.limpiarFormularioPerfil = function () {
+    if (typeof _limpiarPerfilBaseCtrl === "function") {
+        _limpiarPerfilBaseCtrl();
+    }
+    document.querySelectorAll("#grillaFila td.celda-psicotropico, #grillaFila td.celda-estupefaciente").forEach(td => {
+        td.classList.remove("celda-psicotropico", "celda-estupefaciente");
+    });
+    document.querySelectorAll("#grillaFila .btn-badge-controlado").forEach(b => b.remove());
+    document.querySelectorAll("#grillaFila td.cell-day input").forEach(inp => {
+        delete inp.dataset.sinRecetaControlado;
+        inp.placeholder = "";
+    });
+};
+
+// 5. Disparar el modal de receta inmediatamente al digitar/seleccionar un controlado
+document.getElementById("grillaFila")?.addEventListener("change", function (e) {
+    if (window.isCargandoPerfil) return;
+    const inp = e.target;
+    if (!inp || inp.tagName !== "INPUT") return;
+
+    const fila = inp.closest("tr");
+    if (!fila) return;
+    const listId = inp.getAttribute("data-lista");
+
+    if (listId === "nombres") {
+        const medNombre = inp.value.trim();
+        const tipo = window.detectarTipoControlado(medNombre);
+        const rowId = fila.dataset.row;
+
+        window.aplicarControladosEnGrilla();
+        window.renderizarSidebarControlados();
+
+        if (tipo) {
+            const regExistente = window.obtenerRegistroControladoFila(rowId, medNombre);
+            const modalAbierto = document.getElementById("modal-receta-controlada")?.classList.contains("show");
+            if (!regExistente && !modalAbierto) {
+                setTimeout(() => {
+                    window.abrirModalRecetaControlada(fila);
+                }, 90);
+            }
+        }
+    } else if (listId === "dosis" || listId === "posologias") {
+        window.aplicarControladosEnGrilla();
+    }
+});
+
+// 6. Integración completa con el Arrastre de Días (Modal de Conciliación Activa ▶)
+const _abrirModalConciliacionBaseCtrl = window.abrirModalConciliacionDia;
+window.abrirModalConciliacionDia = function (colIndex, fechaFormateada) {
+    if (typeof _abrirModalConciliacionBaseCtrl === "function") {
+        _abrirModalConciliacionBaseCtrl(colIndex, fechaFormateada);
+    }
+
+    const diasADespachar = typeof window.obtenerFactorDespachoActivo === "function" ? window.obtenerFactorDespachoActivo() : 1;
+
+    document.querySelectorAll("#lista-farmacos-conciliacion .item-conciliacion").forEach(item => {
+        const rowId = item.dataset.rowId;
+        const filaReal = document.querySelector(`#grillaFila tr[data-row="${rowId}"]`);
+        if (!filaReal) return;
+
+        const inputs = filaReal.querySelectorAll("input");
+        const medRaw = inputs[0]?.value.trim() || "";
+        const tipo = window.detectarTipoControlado(medRaw);
+        if (!tipo) return;
+
+        const esEstup = tipo === "ESTUPEFACIENTE";
+        item.style.borderLeft = `5px solid ${esEstup ? "#16a34a" : "#eab308"}`;
+
+        const actualizarFilaConcilControlado = () => {
+            const ev = window.evaluarVigenciaControladoFila(rowId, medRaw, colIndex);
+            const inputHoy = item.querySelector(".input-hoy-concil");
+            const esquemaDiv = item.querySelector(".med-esquema-concil");
+            const colAccion = item.children[3];
+
+            const viaT = inputs[1]?.value.trim() || "";
+            const dosT = inputs[2]?.value.trim() || "";
+            const posT = inputs[3]?.value.trim() || "";
+            const esquemaBase = [viaT, dosT, posT].filter(Boolean).join(" · ");
+            const calculoReal = _calcularDosisBaseControlados(medRaw, viaT, dosT, posT, diasADespachar, null) || "1";
+
+            if (ev?.estado === "VIGENTE") {
+                delete item.dataset.controladoBloqueado;
+                item.classList.remove("estado-omitido");
+                if (inputHoy) {
+                    inputHoy.disabled = false;
+                    if (!inputHoy.value || inputHoy.value === "S/I" || inputHoy.value === "S/R") {
+                        inputHoy.value = calculoReal;
+                    }
+                    item.dataset.sugerenciaOriginal = calculoReal;
+                }
+                const notaDias = ev.esUltimoDia
+                    ? `<span style="color:#ff9800; font-weight:900;">⚠️ ÚLTIMO DÍA · Folio ${ev.folio} (${ev.diaCurso}/${ev.diasReceta}d)</span>`
+                    : `<span style="color:${esEstup ? '#16a34a' : '#d97706'}; font-weight:800;">${esEstup ? '🟢' : '🟡'} Folio ${ev.folio} · Día ${ev.diaCurso}/${ev.diasReceta} (Quedan ${ev.diasRestantesPostHoy}d)</span>`;
+                if (esquemaDiv) esquemaDiv.innerHTML = `${esquemaBase} · ${notaDias}`;
+
+                if (colAccion) {
+                    colAccion.innerHTML = `
+                        <button type="button" class="btn-toggle-estado-concil" onclick="window.toggleEstadoFilaConciliacion(this)">
+                            SIN INDICACIÓN
+                        </button>
+                    `;
+                }
+            } else {
+                // VENCIDA o SIN RECETA -> Bloquear despacho y ofrecer botón directo para ingresar nueva receta
+                item.dataset.controladoBloqueado = "true";
+                item.classList.add("estado-omitido");
+                if (inputHoy) {
+                    inputHoy.value = "S/R";
+                    inputHoy.disabled = true;
+                }
+
+                const msgAlerta = ev?.estado === "VENCIDA"
+                    ? `<span style="color:var(--accent-red); font-weight:900;">⌛ RECETA VENCIDA (Folio ${ev.folio} cumplió ${ev.diasReceta}/${ev.diasReceta}d) — Solicitar nueva</span>`
+                    : `<span style="color:var(--accent-red); font-weight:900;">🚫 SIN RECETA RETENIDA — No se despachará hoy</span>`;
+                if (esquemaDiv) esquemaDiv.innerHTML = `${esquemaBase} · ${msgAlerta}`;
+
+                if (colAccion) {
+                    colAccion.innerHTML = `
+                        <button type="button" class="btn-nueva-receta-concil">
+                            📝 ${ev?.estado === "VENCIDA" ? "NUEVA RECETA" : "INGRESAR RECETA"}
+                        </button>
+                    `;
+                    colAccion.querySelector(".btn-nueva-receta-concil").onclick = async () => {
+                        const res = await window.abrirModalRecetaControlada(filaReal, {
+                            colDestino: colIndex,
+                            esRenovacion: ev?.estado === "VENCIDA",
+                            desdeConciliacion: true
+                        });
+                        if (res && res.accion === "REGISTRADA") {
+                            actualizarFilaConcilControlado();
+                        }
+                    };
+                }
+            }
+        };
+
+        actualizarFilaConcilControlado();
+    });
+};
+
+const _confirmarConciliacionBaseCtrl = window.confirmarConciliacionDia;
+window.confirmarConciliacionDia = function () {
+    const colIndex = window.columnaConciliacionDestino;
+    const filasBloqueadasSinReceta = Array.from(
+        document.querySelectorAll('#lista-farmacos-conciliacion .item-conciliacion[data-controlado-bloqueado="true"]')
+    ).map(el => el.dataset.rowId);
+
+    if (typeof _confirmarConciliacionBaseCtrl === "function") {
+        _confirmarConciliacionBaseCtrl();
+    }
+
+    // Dejar en blanco (sin número ni S/I) los controlados que quedaron sin receta en el arrastre
+    if (colIndex !== null && colIndex !== undefined && filasBloqueadasSinReceta.length > 0) {
+        filasBloqueadasSinReceta.forEach(rId => {
+            const filaReal = document.querySelector(`#grillaFila tr[data-row="${rId}"]`);
+            if (!filaReal) return;
+            const celdaHoy = filaReal.querySelectorAll("input")[5 + colIndex];
+            if (celdaHoy) {
+                celdaHoy.value = "";
+                celdaHoy.placeholder = "S/R";
+                celdaHoy.dataset.sinRecetaControlado = "true";
+                celdaHoy.dataset.manual = "true";
+                window.syncCheckUI(celdaHoy);
+            }
+        });
+    }
+
+    window.aplicarControladosEnGrilla();
+    window.renderizarSidebarControlados();
+    if (typeof window.programarAutoguardado === "function") window.programarAutoguardado();
+};
