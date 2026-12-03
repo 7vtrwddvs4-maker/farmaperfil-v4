@@ -2087,3 +2087,229 @@ body.light-theme .input-nuevo-concil {
         color: #b91c1c;
     }
 }
+
+/* =========================================================
+   MEDICAMENTOS CONTROLADOS: PSICOTRÓPICOS (AMARILLO) Y ESTUPEFACIENTES (VERDE)
+   ========================================================= */
+@media screen {
+    /* Celda de Fármaco: Psicotrópico (Amarillo) */
+    table.med-grid tbody tr td.celda-psicotropico {
+        background-color: #463811 !important;
+        border-left: 4px solid #facc15 !important;
+    }
+    table.med-grid tbody tr td.celda-psicotropico input {
+        color: #fef9c3 !important;
+        font-weight: 800 !important;
+        padding-right: 92px !important;
+    }
+    body.light-theme table.med-grid tbody tr td.celda-psicotropico {
+        background-color: #fef08a !important;
+        border-left: 4px solid #ca8a04 !important;
+    }
+    body.light-theme table.med-grid tbody tr td.celda-psicotropico input {
+        color: #713f12 !important;
+    }
+
+    /* Celda de Fármaco: Estupefaciente (Verde) */
+    table.med-grid tbody tr td.celda-estupefaciente {
+        background-color: #103b29 !important;
+        border-left: 4px solid #00e676 !important;
+    }
+    table.med-grid tbody tr td.celda-estupefaciente input {
+        color: #dcfce7 !important;
+        font-weight: 800 !important;
+        padding-right: 92px !important;
+    }
+    body.light-theme table.med-grid tbody tr td.celda-estupefaciente {
+        background-color: #bbf7d0 !important;
+        border-left: 4px solid #16a34a !important;
+    }
+    body.light-theme table.med-grid tbody tr td.celda-estupefaciente input {
+        color: #14532d !important;
+    }
+
+    /* Etiqueta interactiva dentro de la celda de fármaco */
+    .btn-badge-controlado {
+        position: absolute;
+        right: 20px;
+        top: 50%;
+        transform: translateY(-50%);
+        border: none;
+        border-radius: 5px;
+        padding: 2px 5px;
+        font-size: 9.5px;
+        font-weight: 900;
+        cursor: pointer;
+        z-index: 6;
+        letter-spacing: 0.2px;
+        white-space: nowrap;
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+        transition: transform 0.15s;
+    }
+    .btn-badge-controlado:hover {
+        transform: translateY(-50%) scale(1.06);
+    }
+    .badge-ctrl-ok {
+        background: rgba(15, 23, 42, 0.85);
+        color: #ffffff;
+    }
+    .badge-ctrl-ultimo {
+        background: #f59e0b;
+        color: #000000;
+    }
+    .badge-ctrl-alerta {
+        background: #dc2626;
+        color: #ffffff;
+    }
+
+    /* Botón de nueva receta dentro del Modal de Conciliación */
+    .btn-nueva-receta-concil {
+        padding: 7px 10px;
+        border-radius: 8px;
+        font-size: 10.5px;
+        font-weight: 900;
+        cursor: pointer;
+        border: 1px solid #f59e0b;
+        background: rgba(245, 158, 11, 0.2);
+        color: #fbbf24;
+        text-transform: uppercase;
+        transition: 0.2s;
+    }
+    .btn-nueva-receta-concil:hover {
+        background: #f59e0b;
+        color: #000000;
+    }
+    body.light-theme .btn-nueva-receta-concil {
+        background: #fef3c7;
+        color: #b45309;
+        border-color: #d97706;
+    }
+
+    /* Modal Nativo de Receta Controlada */
+    #modal-receta-controlada .ctrl-modal-box {
+        background: var(--dropdown-bg) !important;
+        border: 1.5px solid var(--glass-border) !important;
+    }
+    body.light-theme #modal-receta-controlada .ctrl-modal-box {
+        background: #ffffff !important;
+        border: 1.5px solid #cbd5e1 !important;
+        box-shadow: 0 25px 50px rgba(15, 23, 42, 0.25) !important;
+    }
+    .ctrl-badge-sub {
+        background: rgba(64, 196, 255, 0.16);
+        color: var(--accent-blue);
+    }
+    body.light-theme .ctrl-badge-sub {
+        background: #e0f2fe;
+        color: #0369a1;
+    }
+    .ctrl-banner-aviso {
+        background: rgba(255, 82, 82, 0.14);
+        border: 1.5px solid var(--accent-red);
+        color: #ff8a80;
+        padding: 10px 12px;
+        border-radius: 10px;
+        font-size: 12px;
+        line-height: 1.45;
+    }
+    body.light-theme .ctrl-banner-aviso {
+        background: #fef2f2;
+        color: #991b1b;
+    }
+    .ctrl-form-panel {
+        background: rgba(0, 0, 0, 0.18);
+        border: 1px solid var(--glass-border);
+        border-radius: 14px;
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+    }
+    body.light-theme .ctrl-form-panel {
+        background: #f8fafc;
+        border-color: #cbd5e1;
+    }
+    .ctrl-lbl {
+        display: block;
+        font-size: 10.5px;
+        font-weight: 800;
+        color: var(--accent-blue);
+        text-transform: uppercase;
+        margin-bottom: 5px;
+    }
+    body.light-theme .ctrl-lbl {
+        color: #0369a1;
+    }
+    body.light-theme #modal-receta-controlada input.login-input {
+        background: #ffffff !important;
+        border: 1.5px solid #94a3b8 !important;
+        color: #0f172a !important;
+    }
+    .ctrl-atajos-dias {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+    }
+    .ctrl-atajos-dias button {
+        background: rgba(64, 196, 255, 0.14);
+        border: 1px solid rgba(64, 196, 255, 0.4);
+        color: var(--accent-blue);
+        border-radius: 6px;
+        padding: 4px 8px;
+        font-size: 11px;
+        font-weight: 900;
+        cursor: pointer;
+        transition: 0.15s;
+    }
+    .ctrl-atajos-dias button:hover {
+        background: var(--accent-blue);
+        color: #000000;
+    }
+    body.light-theme .ctrl-atajos-dias button {
+        background: #e0f2fe;
+        border-color: #7dd3fc;
+        color: #0369a1;
+    }
+    .ctrl-preview-vencimiento {
+        background: rgba(0, 230, 118, 0.08);
+        border: 1px dashed rgba(0, 230, 118, 0.4);
+        border-radius: 8px;
+        padding: 8px 10px;
+        font-size: 11.5px;
+        line-height: 1.4;
+        color: var(--text-main);
+    }
+    body.light-theme .ctrl-preview-vencimiento {
+        background: #f0fdf4;
+        border-color: #86efac;
+        color: #14532d;
+    }
+    .ctrl-btn-sin-receta {
+        background: rgba(255, 82, 82, 0.15) !important;
+        border: 1px solid rgba(255, 82, 82, 0.5) !important;
+        color: var(--accent-red) !important;
+    }
+    .ctrl-btn-sin-receta:hover {
+        background: var(--accent-red) !important;
+        color: #ffffff !important;
+    }
+}
+
+/* Impresión limpia en blanco y negro */
+@media print {
+    table.med-grid tbody tr td.celda-psicotropico,
+    table.med-grid tbody tr td.celda-estupefaciente {
+        background-color: transparent !important;
+        border-left: 1px solid #000000 !important;
+    }
+    table.med-grid tbody tr td.celda-psicotropico input,
+    table.med-grid tbody tr td.celda-estupefaciente input {
+        color: #000000 !important;
+        padding-right: 0 !important;
+    }
+    .btn-badge-controlado,
+    #modal-receta-controlada {
+        display: none !important;
+    }
+}
