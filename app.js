@@ -1523,6 +1523,85 @@ window.extraerConcentracionPro = function (texto) {
     return m2 ? parseFloat(m2[1]) : 0;
 };
 
+// Conversor automático de unidades de masa (g <-> mg <-> mcg) según la potencia del fármaco
+window.convertirUnidadDosisAlFarmaco = function (nombreMedRaw, dosisRaw, viaRaw = "", posoRaw = "") {
+    const medOrig = (nombreMedRaw || "").trim();
+    const dosisOrig = (dosisRaw || "").trim();
+    if (!medOrig || !dosisOrig) return { convertido: false, valorFinal: dosisOrig };
+
+    const medLow = window.quitarTildes(medOrig.toLowerCase());
+    const viaLow = (viaRaw || "").toLowerCase().trim();
+    const posoLow = (posoRaw || "").toLowerCase().trim();
+
+    // Excluir tópicos, enemas e inhaladores (no se dosifican por masa directa)
+    const esNoConvertible = viaLow === "top" || viaLow === "inh" || viaLow === "oft" ||
+        ["crema", "pomada", "unguento", "pasta lassar", "fleet", "enema", "mometasona 0.1", "clotrimazol 1%", "mupirocina", "clobetasol", "hidrocortisona 1%", "nistatina 10", "salbutamol", "ipratropio", "budesonida", "fluticasona", "brexotide", "tiotropio", "olodaterol"].some(k => medLow.includes(k));
+    if (esNoConvertible) return { convertido: false, valorFinal: dosisOrig };
+
+    // Aceptar solo dosis de masa puras (ej: "330 mg", "1 g", "1,5 gr", "50 mcg"); ignora mL, gotas, UI, puff, /kg/min, BIC, Aplicar
+    const dosisLimpia = window.limpiarDecimales(dosisOrig);
+    const matchDosis = dosisLimpia.match(/^(\d+(?:\.\d+)?)\s*(mcg|µg|ug|mg|gr|g)$/i);
+    if (!matchDosis) return { convertido: false, valorFinal: dosisOrig };
+
+    const valorDosis = parseFloat(matchDosis[1]);
+    if (isNaN(valorDosis) || valorDosis <= 0) return { convertido: false, valorFinal: dosisOrig };
+
+    const normalizarUnidadMasa = (u) => {
+        const low = (u || "").toLowerCase();
+        if (low === "gr") return "g";
+        if (low === "ug" || low === "µg") return "mcg";
+        return low;
+    };
+
+    const unidadDosis = normalizarUnidadMasa(matchDosis[2]);
+
+    // Extraer unidad de masa principal del medicamento (ignorando paréntesis secundarios como "(10 mg/100 mL)")
+    const medSinPar = medLow.replace(/\([^)]*\)/g, " ").trim();
+    const fuenteUnidad = /\d/.test(medSinPar) ? medSinPar : medLow;
+    const matchMed = fuenteUnidad.match(/(\d+(?:[.,]\d+)?)\s*(mcg|µg|ug|mg|gr|g)(?:\b|\/|-|$)/i);
+    if (!matchMed) return { convertido: false, valorFinal: dosisOrig };
+
+    const unidadMed = normalizarUnidadMasa(matchMed[2]);
+    if (unidadDosis === unidadMed) {
+        return { convertido: false, valorFinal: `${valorDosis} ${unidadDosis}` };
+    }
+
+    // Proteger drogas vasoactivas/infusiones en gamas (c/min) donde el motor espera mcg aunque la ampolla esté en mg
+    const esInfusionGamas = posoLow.includes("min") || posoLow.includes("gamas") ||
+        ["norepinefrina", "epinefrina", "dopamina", "dobutamina", "nitroglicerina", "milrinona", "remifentanilo"].some(v => medLow.includes(v));
+    if (esInfusionGamas && unidadDosis === "mcg" && unidadMed === "mg") {
+        return { convertido: false, valorFinal: dosisOrig };
+    }
+
+    const FACTORES_A_MCG = { mcg: 1, mg: 1000, g: 1000000 };
+    const valorConvertido = (valorDosis * FACTORES_A_MCG[unidadDosis]) / FACTORES_A_MCG[unidadMed];
+    const valorFormateado = parseFloat(valorConvertido.toFixed(6));
+
+    return {
+        convertido: true,
+        valorFinal: `${valorFormateado} ${unidadMed}`,
+        valorOriginal: `${valorDosis} ${unidadDosis}`,
+        unidadOrigen: unidadDosis,
+        unidadDestino: unidadMed
+    };
+};
+
+window.resaltarConversionDosis = function (inputEl, nombreMed, conv) {
+    if (!inputEl || !conv || !conv.convertido) return;
+    inputEl.title = `Convertido automáticamente desde ${conv.valorOriginal} → ${conv.valorFinal}`;
+    const bgPrev = inputEl.style.backgroundColor;
+    inputEl.style.transition = "background-color 0.25s ease";
+    inputEl.style.backgroundColor = "rgba(0, 230, 118, 0.28)";
+    setTimeout(() => { inputEl.style.backgroundColor = bgPrev || ""; }, 1200);
+
+    if (typeof window.mostrarToastFarmacia === "function") {
+        window.mostrarToastFarmacia(
+            `<b>${nombreMed}</b>: ${conv.valorOriginal} convertido automáticamente a <b>${conv.valorFinal}</b>.`,
+            "🔄 Conversión de Unidad"
+        );
+    }
+};
+
 window.calcularDosisFila = function (medTexto, viaTexto, dosisTexto, posoTexto, factorDias, rowId = null) {
     medTexto = (medTexto || "").toLowerCase().trim();
     viaTexto = (viaTexto || "").toLowerCase().trim();
@@ -2392,7 +2471,16 @@ window.agregarFilaNuevaConciliacion = function () {
         }
         const medVal = inpMed.value.trim();
         const viaVal = inpVia.value.trim();
-        const dosisVal = inpDosis.value.trim();
+        let dosisVal = inpDosis.value.trim();
+
+        if (medVal && dosisVal) {
+            const convNuevo = window.convertirUnidadDosisAlFarmaco(medVal, dosisVal, viaVal, posoVal);
+            if (convNuevo.convertido) {
+                dosisVal = convNuevo.valorFinal;
+                inpDosis.value = convNuevo.valorFinal;
+                window.resaltarConversionDosis(inpDosis, medVal, convNuevo);
+            }
+        }
 
         if (medVal && posoVal) {
             const diasADespachar = window.obtenerFactorDespachoActivo();
@@ -3335,6 +3423,16 @@ document.getElementById("grillaFila").addEventListener("change", function (e) {
         return;
     }
 
+    // Conversión automática de unidades de masa (ej: 330 mg -> 0.33 g en Cefotaxima 1 g; 1 g -> 1000 mg en Paracetamol 500 mg)
+    if (listId === "dosis" && valorActual !== "" && inputs[0].value.trim() !== "") {
+        const conv = window.convertirUnidadDosisAlFarmaco(inputs[0].value, valorActual, inputs[1].value, inputs[3].value);
+        if (conv.convertido) {
+            valorActual = conv.valorFinal;
+            celdaModificada.value = conv.valorFinal;
+            window.resaltarConversionDosis(celdaModificada, inputs[0].value.trim(), conv);
+        }
+    }
+
     // Validación y deducción inteligente de unidades
     if (valorActual !== "" && listId && window.datosGlobales) {
         let arrayOpciones = window.datosGlobales[listId] ? [...window.datosGlobales[listId]] : [];
@@ -3344,9 +3442,13 @@ document.getElementById("grillaFila").addEventListener("change", function (e) {
 
         if (arrayOpciones.length > 0) {
             const valorSinTildes = window.quitarTildes(valorActual.toLowerCase());
-            let coincidencia = arrayOpciones.find(opt => window.quitarTildes(opt.toLowerCase()) === valorSinTildes) ||
-                arrayOpciones.find(opt => window.quitarTildes(opt.toLowerCase()).startsWith(valorSinTildes)) ||
-                arrayOpciones.find(opt => window.quitarTildes(opt.toLowerCase()).includes(valorSinTildes));
+            // En dosis numéricas exigir coincidencia exacta para no confundir "50 mg" con "250 mg" o "5 g" con "0.5 g"
+            const esDosisNumerica = listId === "dosis" && /\d/.test(valorSinTildes);
+            let coincidencia = arrayOpciones.find(opt => window.quitarTildes(opt.toLowerCase()) === valorSinTildes);
+            if (!coincidencia && !esDosisNumerica) {
+                coincidencia = arrayOpciones.find(opt => window.quitarTildes(opt.toLowerCase()).startsWith(valorSinTildes)) ||
+                    arrayOpciones.find(opt => window.quitarTildes(opt.toLowerCase()).includes(valorSinTildes));
+            }
 
             if (coincidencia) {
                 celdaModificada.value = coincidencia + tagOC;
@@ -3387,9 +3489,16 @@ document.getElementById("grillaFila").addEventListener("change", function (e) {
         }
     }
 
-    // Si la celda modificada fue el nombre del medicamento, autocompletar su vía desde Firestore
+    // Si la celda modificada fue el nombre del medicamento, autocompletar su vía y ajustar unidad si ya había dosis
     if (listId === "nombres" && inputs[0].value.trim() !== "") {
         window.autocompletarViaDesdeCatalogo(inputs[0]);
+        if (inputs[2] && inputs[2].value.trim() !== "") {
+            const convCambioMed = window.convertirUnidadDosisAlFarmaco(inputs[0].value, inputs[2].value, inputs[1].value, inputs[3].value);
+            if (convCambioMed.convertido) {
+                inputs[2].value = convCambioMed.valorFinal;
+                window.resaltarConversionDosis(inputs[2], inputs[0].value.trim(), convCambioMed);
+            }
+        }
     }
 
     const medTexto = inputs[0].value.trim();
