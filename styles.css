@@ -2506,3 +2506,105 @@ body.light-theme .input-nuevo-concil {
         display: none !important;
     }
 }
+
+/* =========================================================
+   AUDITORÍA DE ALERTAS CLÍNICAS CDSS (SOBREDOSIS / INTERACCIÓN / ALERGIA)
+   ========================================================= */
+@media screen {
+    .cdss-aud-extra {
+        margin-top: 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    }
+
+    .cdss-aud-obs-input {
+        width: 100%;
+        padding: 8px 11px;
+        border-radius: 8px;
+        border: 1px solid var(--glass-border);
+        background: rgba(0, 0, 0, 0.2);
+        color: var(--text-main);
+        font-size: 12.5px;
+        box-sizing: border-box;
+    }
+    body.light-theme .cdss-aud-obs-input {
+        background: #ffffff !important;
+        border: 1.5px solid #94a3b8 !important;
+        color: #0f172a !important;
+    }
+
+    .cdss-aud-aviso-antitipo {
+        display: flex;
+        align-items: flex-start;
+        gap: 7px;
+        background: rgba(64, 196, 255, 0.1);
+        border: 1px dashed rgba(64, 196, 255, 0.45);
+        color: var(--text-main);
+        padding: 7px 10px;
+        border-radius: 8px;
+        font-size: 11px;
+        line-height: 1.4;
+    }
+    body.light-theme .cdss-aud-aviso-antitipo {
+        background: #f0f9ff;
+        border-color: #7dd3fc;
+        color: #0f172a;
+    }
+
+    #modal-auditoria-cdss .aud-modal-box {
+        background: var(--dropdown-bg) !important;
+        border: 1.5px solid var(--glass-border) !important;
+    }
+    body.light-theme #modal-auditoria-cdss .aud-modal-box {
+        background: #ffffff !important;
+        border: 1.5px solid #cbd5e1 !important;
+        box-shadow: 0 25px 50px rgba(15, 23, 42, 0.25) !important;
+    }
+    body.light-theme #modal-auditoria-cdss .login-input {
+        background: #ffffff !important;
+        border: 1.5px solid #94a3b8 !important;
+        color: #0f172a !important;
+    }
+
+    .cdss-badge-tipo {
+        display: inline-block;
+        padding: 3px 7px;
+        border-radius: 6px;
+        font-size: 10px;
+        font-weight: 900;
+        text-transform: uppercase;
+        letter-spacing: 0.3px;
+    }
+    .cdss-badge-sobredosis {
+        background: rgba(255, 82, 82, 0.2);
+        color: #ff6e6e;
+        border: 1px solid rgba(255, 82, 82, 0.5);
+    }
+    .cdss-badge-interaccion {
+        background: rgba(255, 152, 0, 0.2);
+        color: #ffab00;
+        border: 1px solid rgba(255, 152, 0, 0.5);
+    }
+    .cdss-badge-alergia {
+        background: #b91c1c;
+        color: #ffffff;
+        border: 1px solid #ef4444;
+    }
+    body.light-theme .cdss-badge-sobredosis {
+        background: #fee2e2;
+        color: #b91c1c;
+        border-color: #fca5a5;
+    }
+    body.light-theme .cdss-badge-interaccion {
+        background: #fef3c7;
+        color: #b45309;
+        border-color: #fcd34d;
+    }
+}
+
+@media print {
+    #modal-auditoria-cdss {
+        display: none !important;
+    }
+}
