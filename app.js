@@ -14,6 +14,7 @@ window.alertasEmitidas = new Set();
 window.medicamentosPendientes = {};
 window.nuevosSaldosParaManana = {};
 
+
 window.isCargandoPerfil = false;
 window.isModoHistorico = false;
 window.hayCambiosSinGuardar = false;
