@@ -11880,3 +11880,829 @@ if (typeof window.volverAlMenuPrincipal === "function" && !window._wrapVolverAud
 setTimeout(() => {
     window.actualizarBotonAuditoriaMenuInicioQF();
 }, 800);
+
+// ============================================================================
+// 29. AUDITORÍA DE ALERTAS CLÍNICAS CDSS (SOBREDOSIS, INTERACCIONES, ALERGIAS)
+// ============================================================================
+window._contextoAuditoriaCDSS = null;
+window.cacheAuditoriaAlertasCDSS = [];
+
+window._escHtmlAudCDSS = function (str) {
+    return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+};
+
+// Inyectar campo opcional de observación y aviso anti-error de digitación en el modal CDSS
+window.prepararPanelConfirmacionAuditoriaCDSS = function (tipoEtiqueta) {
+    const panelDoctor = document.querySelector("#modal-overlay .modal-doctor-panel");
+    if (!panelDoctor) return;
+
+    // Asegurar que existan los inputs de médico (por si antes se usó Orden de Compra)
+    if (!document.getElementById("modal-medNombre")) {
+        panelDoctor.innerHTML = `
+            <label>Médico que indica / confirma la prescripción *</label>
+            <div class="modal-row-inputs">
+                <input type="text" id="modal-medNombre" list="medicosList" placeholder="Escriba o seleccione médico..." onchange="window.autoCompletarRut()" autocomplete="off">
+                <input type="text" id="modal-medRut" placeholder="RUT del médico">
+            </div>
+            <datalist id="medicosList"></datalist>`;
+    }
+
+    if (typeof window.refrescarDatalistMedicosDOM === "function") {
+        window.refrescarDatalistMedicosDOM();
+    }
+    if (typeof window.configurarAutocompletadoBidireccionalMedico === "function") {
+        window.configurarAutocompletadoBidireccionalMedico();
+    }
+
+    let bloqueExtra = document.getElementById("bloque-extra-auditoria-cdss");
+    if (!bloqueExtra) {
+        bloqueExtra = document.createElement("div");
+        bloqueExtra.id = "bloque-extra-auditoria-cdss";
+        bloqueExtra.className = "cdss-aud-extra";
+        bloqueExtra.innerHTML = `
+            <input type="text" id="modal-aud-obs-cdss" placeholder="Justificación clínica / observación del médico (opcional)..." autocomplete="off" class="cdss-aud-obs-input">
+            <div class="cdss-aud-aviso-antitipo">
+                <span class="material-icons-round" style="font-size: 16px; flex-shrink: 0;">verified_user</span>
+                <span><b>Control de Auditoría QF (${window._escHtmlAudCDSS(tipoEtiqueta)}):</b> Solo se guardará registro al ingresar el médico y confirmar. Si fue un error de digitación (ej. un cero de más), presione <b>ENTENDIDO</b> y corrija la celda.</span>
+            </div>
+        `;
+        panelDoctor.appendChild(bloqueExtra);
+    } else {
+        const inpObs = document.getElementById("modal-aud-obs-cdss");
+        if (inpObs) inpObs.value = "";
+    }
+};
+
+// Guardar referencia al handler original de #btn-aceptar-dosis (Sección 9)
+window._origClickAceptarDosisCDSS = document.getElementById("btn-aceptar-dosis")?.onclick || null;
+
+window._handlerAceptarConAuditoriaCDSS = function (ev) {
+    const tipoActual = window.tipoAlertaActual;
+    const esAuditable = ["SOBREDOSIS", "INTERACCION", "ALERGIA"].includes(tipoActual);
+
+    const nombreMed = (document.getElementById("modal-medNombre")?.value || "").trim().toUpperCase();
+    const rutMed = (document.getElementById("modal-medRut")?.value || "").trim().toUpperCase();
+    const obsClinica = (document.getElementById("modal-aud-obs-cdss")?.value || "").trim();
+
+    // Si es alerta auditable y falta el médico, dejar que el handler base avise y NO registrar en auditoría
+    if (esAuditable && !nombreMed) {
+        if (typeof window._origClickAceptarDosisCDSS === "function") {
+            window._origClickAceptarDosisCDSS.call(this, ev);
+        }
+        return;
+    }
+
+    // Capturar fotografía clínica ANTES de que resetearCerrarModal limpie el modal
+    let payloadAuditoria = null;
+    if (esAuditable) {
+        const ctx = window._contextoAuditoriaCDSS || {};
+        const usuario = JSON.parse(sessionStorage.getItem("FarmaPerfil_Sesion") || "{}");
+        const ahora = new Date();
+        const fechaISO = typeof window.obtenerFechaLocalISO === "function"
+            ? window.obtenerFechaLocalISO(ahora)
+            : ahora.toISOString().split("T")[0];
+        const fechaHoraDisplay = `${ahora.toLocaleDateString("es-CL")} ${ahora.toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" })}`;
+
+        let medicamentoTxt = ctx.medicamento || "";
+        let viaTxt = "";
+        let dosisTxt = "";
+        let posoTxt = "";
+        let esquemaTxt = "";
+
+        if (tipoActual === "INTERACCION" && window.datosInteraccionActiva) {
+            const { m1, m2, alerta } = window.datosInteraccionActiva;
+            const f1 = document.querySelector(`#grillaFila tr[data-row="${m1.rowId}"]`);
+            const f2 = document.querySelector(`#grillaFila tr[data-row="${m2.rowId}"]`);
+            const in1 = f1 ? f1.querySelectorAll("input") : [];
+            const in2 = f2 ? f2.querySelectorAll("input") : [];
+            medicamentoTxt = `${alerta?.medA || m1.nombreCompleto} + ${alerta?.medB || m2.nombreCompleto}`;
+            const esq1 = [in1[0]?.value, in1[2]?.value, in1[3]?.value].filter(Boolean).join(" ");
+            const esq2 = [in2[0]?.value, in2[2]?.value, in2[3]?.value].filter(Boolean).join(" ");
+            esquemaTxt = [esq1, esq2].filter(Boolean).join("  +  ");
+        } else {
+            const rowId = ctx.rowId ?? window.filaAlertaActiva;
+            const fila = document.querySelector(`#grillaFila tr[data-row="${rowId}"]`);
+            if (fila) {
+                const inps = fila.querySelectorAll("input");
+                medicamentoTxt = (inps[0]?.value || medicamentoTxt).trim();
+                viaTxt = (inps[1]?.value || "").trim();
+                dosisTxt = (inps[2]?.value || "").trim();
+                posoTxt = (inps[3]?.value || "").trim();
+                esquemaTxt = [viaTxt, dosisTxt, posoTxt].filter(Boolean).join(" · ");
+            }
+        }
+
+        const rutPacientePlano = (document.getElementById("rut")?.value || "").trim();
+        payloadAuditoria = {
+            id: `CDSS_${Date.now()}_${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+            timestamp: Date.now(),
+            fechaISO,
+            fechaHoraDisplay,
+            tipoAlerta: ctx.tipoEtiqueta || (tipoActual === "INTERACCION" ? "INTERACCIÓN" : tipoActual),
+            nivelSeveridad: ctx.nivel || (tipoActual === "SOBREDOSIS" ? "ALTA" : "CRÍTICA"),
+            servicio: (document.getElementById("servicio")?.value || "SIN SERVICIO").trim().toUpperCase(),
+            cama: (document.getElementById("cama")?.value || "").trim(),
+            paciente: (document.getElementById("paciente")?.value || "PACIENTE SIN NOMBRE").trim().toUpperCase(),
+            ficha: (document.getElementById("ficha")?.value || "").trim(),
+            rut_Vault: window.cifrarDatoSensible(rutPacientePlano),
+            peso: (document.getElementById("peso")?.value || "").trim(),
+            diagnostico: (document.getElementById("diagnostico")?.value || "").trim(),
+            medicamento: medicamentoTxt.toUpperCase(),
+            via: viaTxt,
+            dosis: dosisTxt,
+            posologia: posoTxt,
+            esquema: esquemaTxt,
+            detalleAlerta: ctx.detalleAlerta || "",
+            medicoNombre: nombreMed,
+            medicoRut: rutMed || "S/R",
+            observacion: obsClinica,
+            registradoPorNombre: usuario.nombre || "Farmacia",
+            registradoPorRol: usuario.rol || "Clínico"
+        };
+    }
+
+    // Ejecutar la validación normal del perfil
+    if (typeof window._origClickAceptarDosisCDSS === "function") {
+        window._origClickAceptarDosisCDSS.call(this, ev);
+    }
+
+    // Guardar en Firestore solo tras confirmación efectiva con médico
+    if (payloadAuditoria) {
+        if (typeof window.guardarMedicoNuevoSiNoExiste === "function") {
+            window.guardarMedicoNuevoSiNoExiste(nombreMed, rutMed);
+        }
+        window.registrarAuditoriaAlertaCDSS(payloadAuditoria);
+        window._contextoAuditoriaCDSS = null;
+    }
+};
+
+window.registrarAuditoriaAlertaCDSS = async function (payload) {
+    try {
+        if (!window.db || !payload || !payload.id) return;
+        await setDoc(doc(window.db, "auditoria_alertas_cdss", payload.id), payload);
+        window.mostrarToastFarmacia(
+            `<b>${payload.tipoAlerta}</b> en <b>${payload.medicamento}</b> (Médico: ${payload.medicoNombre}) registrada en auditoría QF.`,
+            "📋 Auditoría Clínica Registrada"
+        );
+        window.actualizarBotonAuditoriaCDSSMenuInicioQF();
+    } catch (err) {
+        console.error("Error guardando auditoría de alerta CDSS:", err);
+    }
+};
+
+// Re-vincular botón aceptar y habilitar clic en la celda ⚠️ para reabrir si se cerró por revisión
+window._activarReaperturaCeldaAlerta = function (rowId, fnReabrir) {
+    const fila = document.querySelector(`#grillaFila tr[data-row="${rowId}"]`);
+    const celda = fila?.querySelectorAll("input")[4];
+    if (!celda) return;
+    celda.style.cursor = "pointer";
+    celda.title = "Clic para confirmar con médico prescriptor y registrar en auditoría";
+    celda.onclick = () => {
+        if (celda.value && celda.value.includes("⚠️")) {
+            fnReabrir();
+        }
+    };
+};
+
+// Enganchar los modales de Sobredosis, Alergia, Interacción y Restringidos (protegiendo el handler tras Albúmina)
+const _origMostrarModalAlertaAud = window.mostrarModalAlerta;
+window.mostrarModalAlerta = function (medicamento, mensaje) {
+    const rowId = window.filaAlertaActiva;
+    window._contextoAuditoriaCDSS = {
+        tipoEtiqueta: "SOBREDOSIS",
+        nivel: "ALTA",
+        rowId,
+        medicamento,
+        detalleAlerta: mensaje
+    };
+    _origMostrarModalAlertaAud(medicamento, mensaje);
+    window.prepararPanelConfirmacionAuditoriaCDSS("SOBREDOSIS");
+    const btn = document.getElementById("btn-aceptar-dosis");
+    if (btn) btn.onclick = window._handlerAceptarConAuditoriaCDSS;
+    window._activarReaperturaCeldaAlerta(rowId, () => {
+        window.tipoAlertaActual = "SOBREDOSIS";
+        window.filaAlertaActiva = rowId;
+        window.mostrarModalAlerta(medicamento, mensaje);
+    });
+};
+
+const _origMostrarModalAlergiaAud = window.mostrarModalAlergia;
+window.mostrarModalAlergia = function (medicamento, alergia, esCruce) {
+    const rowId = window.filaAlertaActiva;
+    const tipoEtiqueta = esCruce ? "ALERGIA CRUZADA" : "ALERGIA";
+    const detalle = esCruce
+        ? `Alergia cruzada declarada con familia ${String(alergia || "").toUpperCase()}`
+        : `Alergia directa declarada a ${String(alergia || "").toUpperCase()}`;
+    window._contextoAuditoriaCDSS = {
+        tipoEtiqueta,
+        nivel: "CRÍTICA",
+        rowId,
+        medicamento,
+        detalleAlerta: detalle
+    };
+    _origMostrarModalAlergiaAud(medicamento, alergia, esCruce);
+    window.prepararPanelConfirmacionAuditoriaCDSS(tipoEtiqueta);
+    const btn = document.getElementById("btn-aceptar-dosis");
+    if (btn) btn.onclick = window._handlerAceptarConAuditoriaCDSS;
+    window._activarReaperturaCeldaAlerta(rowId, () => {
+        window.tipoAlertaActual = "ALERGIA";
+        window.filaAlertaActiva = rowId;
+        window.datosAlergiaActiva = { medicamento, alergia };
+        window.mostrarModalAlergia(medicamento, alergia, esCruce);
+    });
+};
+
+const _origMostrarModalInteraccionAud = window.mostrarModalInteraccion;
+window.mostrarModalInteraccion = function (alerta) {
+    const datosInt = window.datosInteraccionActiva;
+    window._contextoAuditoriaCDSS = {
+        tipoEtiqueta: "INTERACCIÓN",
+        nivel: (alerta?.nivel || "CRÍTICA").toUpperCase(),
+        medicamento: `${alerta?.medA || ""} + ${alerta?.medB || ""}`,
+        detalleAlerta: alerta?.mensaje || ""
+    };
+    _origMostrarModalInteraccionAud(alerta);
+    window.prepararPanelConfirmacionAuditoriaCDSS("INTERACCIÓN");
+    const btn = document.getElementById("btn-aceptar-dosis");
+    if (btn) btn.onclick = window._handlerAceptarConAuditoriaCDSS;
+
+    if (datosInt?.m1?.rowId) {
+        window._activarReaperturaCeldaAlerta(datosInt.m1.rowId, () => {
+            window.tipoAlertaActual = "INTERACCION";
+            window.datosInteraccionActiva = datosInt;
+            window.mostrarModalInteraccion(alerta);
+        });
+    }
+    if (datosInt?.m2?.rowId) {
+        window._activarReaperturaCeldaAlerta(datosInt.m2.rowId, () => {
+            window.tipoAlertaActual = "INTERACCION";
+            window.datosInteraccionActiva = datosInt;
+            window.mostrarModalInteraccion(alerta);
+        });
+    }
+};
+
+const _origMostrarModalRestringidoAud = window.mostrarModalRestringido;
+window.mostrarModalRestringido = function (firma) {
+    window._contextoAuditoriaCDSS = null;
+    const btn = document.getElementById("btn-aceptar-dosis");
+    if (btn) btn.onclick = window._handlerAceptarConAuditoriaCDSS;
+    return _origMostrarModalRestringidoAud(firma);
+};
+
+// ----------------------------------------------------------------------------
+// B. BOTÓN EN MENÚ DE INICIO Y PANEL DE AUDITORÍA CDSS (EXCLUSIVO QF)
+// ----------------------------------------------------------------------------
+window.actualizarBotonAuditoriaCDSSMenuInicioQF = async function () {
+    const pasoServicio = document.getElementById("loginStepService");
+    if (!pasoServicio) return;
+
+    const esQF = typeof window.esUsuarioRolQF === "function" ? window.esUsuarioRolQF() : false;
+    let wrapper = document.getElementById("wrapper-btn-auditoria-cdss-qf");
+
+    if (!esQF) {
+        if (wrapper) wrapper.style.display = "none";
+        return;
+    }
+
+    if (!wrapper) {
+        wrapper = document.createElement("div");
+        wrapper.id = "wrapper-btn-auditoria-cdss-qf";
+        wrapper.style.cssText = "margin-top: 10px;";
+        wrapper.innerHTML = `
+            <button type="button" id="btnAuditoriaAlertasCDSSQF" onclick="window.abrirModalAuditoriaAlertasCDSSQF()"
+                style="width: 100%; padding: 11px 14px; border-radius: 10px; border: 1.5px solid var(--accent-red); background: rgba(255, 82, 82, 0.14); color: #ff6e6e; font-weight: 900; font-size: 12px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px; transition: 0.2s; letter-spacing: 0.4px;">
+                <span class="material-icons-round" style="font-size: 18px;">gpp_maybe</span>
+                <span>AUDITORÍA ALERTAS CLÍNICAS / SOBREDOSIS (QF)</span>
+                <span id="badge-count-auditoria-cdss-qf" style="display: none; background: var(--accent-red); color: #fff; font-size: 10px; font-weight: 900; padding: 2px 7px; border-radius: 12px;">0</span>
+            </button>
+        `;
+        pasoServicio.appendChild(wrapper);
+    }
+
+    wrapper.style.display = "block";
+
+    try {
+        if (window.db) {
+            const snap = await getDocs(collection(window.db, "auditoria_alertas_cdss"));
+            const badge = document.getElementById("badge-count-auditoria-cdss-qf");
+            if (badge) {
+                if (snap.size > 0) {
+                    badge.textContent = snap.size;
+                    badge.style.display = "inline-block";
+                } else {
+                    badge.style.display = "none";
+                }
+            }
+        }
+    } catch (e) { }
+};
+
+window.abrirModalAuditoriaAlertasCDSSQF = async function () {
+    if (typeof window.esUsuarioRolQF !== "function" || !window.esUsuarioRolQF()) {
+        alert("🔒 ACCESO EXCLUSIVO\n\nLa Auditoría de Alertas Clínicas (Sobredosis, Interacciones y Alergias) es visible únicamente para Químicos Farmacéuticos.");
+        return;
+    }
+
+    let modal = document.getElementById("modal-auditoria-cdss");
+    if (!modal) {
+        modal = document.createElement("div");
+        modal.id = "modal-auditoria-cdss";
+        modal.className = "modal-overlay";
+        modal.style.cssText = "z-index: 999999999; display: none;";
+        modal.innerHTML = `
+            <div class="modal-container aud-modal-box" style="width: 1040px; max-width: 96vw; max-height: 92vh; display: flex; flex-direction: column; gap: 12px;">
+                <div class="modal-header" style="justify-content: space-between; align-items: center; border-bottom: 1px solid var(--glass-border); padding-bottom: 12px;">
+                    <div style="display: flex; align-items: center; gap: 12px;">
+                        <span class="material-icons-round icon" style="color: var(--accent-red); font-size: 38px; background: rgba(255,82,82,0.14); padding: 10px; border-radius: 50%;">gpp_maybe</span>
+                        <div>
+                            <div class="badge-container" style="margin-bottom: 3px;">
+                                <span class="badge" style="background: var(--accent-red); color: #fff;">EXCLUSIVO QUÍMICO FARMACÉUTICO</span>
+                                <span class="badge inc-badge-auditoria">SOLO INDICACIONES CONFIRMADAS</span>
+                            </div>
+                            <div style="font-size: 19px; font-weight: 900; color: var(--text-main); text-transform: uppercase;">
+                                AUDITORÍA DE SOBREDOSIS, INTERACCIONES Y ALERGIAS
+                            </div>
+                            <div style="color: var(--text-muted); font-size: 12px; margin-top: 2px;">
+                                Registro clínico de indicaciones confirmadas por médico prescriptor (excluye errores de digitación corregidos).
+                            </div>
+                        </div>
+                    </div>
+                    <button type="button" onclick="window.cerrarModalAuditoriaAlertasCDSSQF()" style="background: rgba(255,82,82,0.15); color: var(--accent-red); border: none; border-radius: 50%; width: 36px; height: 36px; cursor: pointer; display: flex; align-items: center; justify-content: center;">
+                        <span class="material-icons-round">close</span>
+                    </button>
+                </div>
+
+                <!-- Filtros -->
+                <div class="aud-filtros-bar">
+                    <select id="cdss-filtro-tipo" class="login-input" style="margin: 0; padding: 7px 10px; font-size: 12px; width: auto;" onchange="window.renderizarTablaAuditoriaCDSSQF()">
+                        <option value="">Todos los tipos</option>
+                        <option value="SOBREDOSIS">Sobredosis</option>
+                        <option value="INTERACCIÓN">Interacción</option>
+                        <option value="ALERGIA">Alergia</option>
+                        <option value="ALERGIA CRUZADA">Alergia Cruzada</option>
+                    </select>
+                    <select id="cdss-filtro-servicio" class="login-input" style="margin: 0; padding: 7px 10px; font-size: 12px; width: auto;" onchange="window.renderizarTablaAuditoriaCDSSQF()"></select>
+                    <select id="cdss-filtro-medico" class="login-input" style="margin: 0; padding: 7px 10px; font-size: 12px; width: auto; max-width: 210px;" onchange="window.renderizarTablaAuditoriaCDSSQF()"></select>
+                    <div style="display: flex; align-items: center; gap: 5px;">
+                        <span style="font-size: 10.5px; font-weight: 800; color: var(--text-muted);">DESDE:</span>
+                        <input type="date" id="cdss-filtro-desde" class="login-input" style="margin: 0; padding: 6px 8px; font-size: 11.5px; width: auto;" onchange="window.renderizarTablaAuditoriaCDSSQF()">
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 5px;">
+                        <span style="font-size: 10.5px; font-weight: 800; color: var(--text-muted);">HASTA:</span>
+                        <input type="date" id="cdss-filtro-hasta" class="login-input" style="margin: 0; padding: 6px 8px; font-size: 11.5px; width: auto;" onchange="window.renderizarTablaAuditoriaCDSSQF()">
+                    </div>
+                    <input type="text" id="cdss-filtro-texto" class="login-input" placeholder="🔍 Fármaco, médico, paciente, ficha o detalle..." style="margin: 0; padding: 7px 12px; font-size: 12px; flex: 1; min-width: 170px; text-align: left;" oninput="window.renderizarTablaAuditoriaCDSSQF()">
+                </div>
+
+                <!-- KPIs dinámicos -->
+                <div id="cdss-kpis-grid" style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px;"></div>
+
+                <!-- Tabla -->
+                <div id="cdss-contenedor-tabla" style="flex: 1; overflow-y: auto; max-height: 390px; border: 1px solid var(--glass-border); border-radius: 12px; background: rgba(0,0,0,0.12);"></div>
+
+                <div class="modal-actions" style="margin-top: 4px; justify-content: space-between; gap: 10px;">
+                    <button type="button" class="btn-entendido" style="flex: 0.6;" onclick="window.cerrarModalAuditoriaAlertasCDSSQF()">CERRAR</button>
+                    <button type="button" class="btn-entendido" style="flex: 1; border-color: var(--accent-green); color: var(--accent-green); display: flex; align-items: center; justify-content: center; gap: 6px;" onclick="window.exportarCSVAuditoriaCDSSQF()">
+                        <span class="material-icons-round" style="font-size: 18px;">download</span>
+                        EXPORTAR EXCEL (CSV)
+                    </button>
+                    <button type="button" class="btn-validar" style="flex: 1.4; background: linear-gradient(135deg, #ff5252, #d32f2f); color: #fff; font-weight: 900; display: flex; align-items: center; justify-content: center; gap: 6px;" onclick="window.imprimirInformeAuditoriaCDSSQF()">
+                        <span class="material-icons-round" style="font-size: 18px;">print</span>
+                        GENERAR INFORME DE AUDITORÍA (PDF)
+                    </button>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(modal);
+    }
+
+    const listaServicios = (window.datosGlobales?.servicios?.length > 0) ? window.datosGlobales.servicios : window.LISTA_SERVICIOS_BASE;
+    document.getElementById("cdss-filtro-servicio").innerHTML =
+        `<option value="">Todos los servicios</option>` +
+        listaServicios.map(s => `<option value="${s.toUpperCase()}">${s.toUpperCase()}</option>`).join("");
+
+    document.getElementById("cdss-filtro-tipo").value = "";
+    document.getElementById("cdss-filtro-desde").value = "";
+    document.getElementById("cdss-filtro-hasta").value = "";
+    document.getElementById("cdss-filtro-texto").value = "";
+
+    const contTabla = document.getElementById("cdss-contenedor-tabla");
+    contTabla.innerHTML = `<div style="text-align:center; padding:45px; color:var(--text-muted); font-size:13px;"><span class="material-icons-round" style="font-size:34px; animation:spin 1.5s linear infinite; display:block; margin-bottom:8px;">sync</span>Cargando auditoría de alertas clínicas desde Firestore...</div>`;
+
+    modal.style.display = "flex";
+    void modal.offsetHeight;
+    modal.classList.add("show");
+
+    try {
+        const snap = await getDocs(collection(window.db, "auditoria_alertas_cdss"));
+        const lista = [];
+        snap.forEach(docSnap => {
+            const d = docSnap.data();
+            d.id = docSnap.id;
+            lista.push(d);
+        });
+        lista.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+        window.cacheAuditoriaAlertasCDSS = lista;
+
+        // Poblar selector dinámico de Médicos presentes en la auditoría
+        const medicosUnicos = Array.from(new Set(lista.map(r => (r.medicoNombre || "").trim().toUpperCase()).filter(Boolean)))
+            .sort((a, b) => a.localeCompare(b, "es"));
+        document.getElementById("cdss-filtro-medico").innerHTML =
+            `<option value="">Todos los médicos</option>` +
+            medicosUnicos.map(m => `<option value="${window._escHtmlAudCDSS(m)}">${window._escHtmlAudCDSS(m)}</option>`).join("");
+
+        window.renderizarTablaAuditoriaCDSSQF();
+    } catch (err) {
+        contTabla.innerHTML = `<div style="text-align:center; padding:35px; color:var(--accent-red);">❌ Error al leer auditoría CDSS: ${window._escHtmlAudCDSS(err.message)}</div>`;
+    }
+};
+
+window.cerrarModalAuditoriaAlertasCDSSQF = function () {
+    const modal = document.getElementById("modal-auditoria-cdss");
+    if (!modal) return;
+    modal.classList.remove("show");
+    setTimeout(() => modal.style.display = "none", 220);
+};
+
+window.obtenerRegistrosAuditoriaCDSSFiltradosQF = function () {
+    const tipo = (document.getElementById("cdss-filtro-tipo")?.value || "").toUpperCase();
+    const srv = (document.getElementById("cdss-filtro-servicio")?.value || "").toUpperCase();
+    const med = (document.getElementById("cdss-filtro-medico")?.value || "").toUpperCase();
+    const desde = document.getElementById("cdss-filtro-desde")?.value || "";
+    const hasta = document.getElementById("cdss-filtro-hasta")?.value || "";
+    const txt = window.quitarTildes((document.getElementById("cdss-filtro-texto")?.value || "").trim().toLowerCase());
+
+    return (window.cacheAuditoriaAlertasCDSS || []).filter(r => {
+        if (tipo && (r.tipoAlerta || "").toUpperCase() !== tipo) return false;
+        if (srv && (r.servicio || "").toUpperCase() !== srv) return false;
+        if (med && (r.medicoNombre || "").toUpperCase() !== med) return false;
+        if (desde && (r.fechaISO || "") < desde) return false;
+        if (hasta && (r.fechaISO || "") > hasta) return false;
+        if (txt) {
+            const bolsa = window.quitarTildes([
+                r.tipoAlerta, r.medicamento, r.esquema, r.detalleAlerta,
+                r.medicoNombre, r.medicoRut, r.observacion, r.servicio,
+                r.paciente, r.ficha, r.registradoPorNombre
+            ].join(" ").toLowerCase());
+            if (!bolsa.includes(txt)) return false;
+        }
+        return true;
+    });
+};
+
+window.renderizarTablaAuditoriaCDSSQF = function () {
+    const filtrados = window.obtenerRegistrosAuditoriaCDSSFiltradosQF();
+    const kpis = document.getElementById("cdss-kpis-grid");
+    const cont = document.getElementById("cdss-contenedor-tabla");
+    const esc = window._escHtmlAudCDSS;
+
+    const conteoMedico = {};
+    const conteoSrv = {};
+    const conteoMed = {};
+    let nSob = 0, nInt = 0, nAle = 0;
+
+    filtrados.forEach(r => {
+        const t = (r.tipoAlerta || "").toUpperCase();
+        if (t.includes("SOBREDOSIS")) nSob++;
+        else if (t.includes("INTERACC")) nInt++;
+        else if (t.includes("ALERGIA")) nAle++;
+
+        const docName = r.medicoNombre || "NO ESPECIFICADO";
+        const s = r.servicio || "SIN SERVICIO";
+        const f = r.medicamento || "SIN FÁRMACO";
+        conteoMedico[docName] = (conteoMedico[docName] || 0) + 1;
+        conteoSrv[s] = (conteoSrv[s] || 0) + 1;
+        conteoMed[f] = (conteoMed[f] || 0) + 1;
+    });
+
+    const topMedico = Object.entries(conteoMedico).sort((a, b) => b[1] - a[1])[0];
+    const topSrv = Object.entries(conteoSrv).sort((a, b) => b[1] - a[1])[0];
+    const topMed = Object.entries(conteoMed).sort((a, b) => b[1] - a[1])[0];
+
+    if (kpis) {
+        kpis.innerHTML = `
+            <div class="aud-kpi-card" style="border-left: 4px solid var(--accent-red);">
+                <small>Alertas Confirmadas</small>
+                <b style="color: var(--accent-red); font-size: 19px;">${filtrados.length}</b>
+                <span style="font-size: 10px; color: var(--text-muted); font-weight: 700;">Sob: ${nSob} · Int: ${nInt} · Ale: ${nAle}</span>
+            </div>
+            <div class="aud-kpi-card" style="border-left: 4px solid #ff9800;">
+                <small>Médico con más alertas</small>
+                <b style="color: #ff9800; font-size: 12.5px;">${topMedico ? `${esc(topMedico[0])} (${topMedico[1]})` : "—"}</b>
+            </div>
+            <div class="aud-kpi-card" style="border-left: 4px solid var(--accent-blue);">
+                <small>Servicio con más alertas</small>
+                <b style="color: var(--accent-blue); font-size: 12.5px;">${topSrv ? `${esc(topSrv[0])} (${topSrv[1]})` : "—"}</b>
+            </div>
+            <div class="aud-kpi-card" style="border-left: 4px solid #b388ff;">
+                <small>Fármaco más frecuente</small>
+                <b style="color: #b388ff; font-size: 12.5px;">${topMed ? `${esc(topMed[0])} (${topMed[1]})` : "—"}</b>
+            </div>
+        `;
+    }
+
+    if (!cont) return;
+
+    if (filtrados.length === 0) {
+        cont.innerHTML = `
+            <div style="text-align: center; padding: 45px 20px; color: var(--text-muted); font-size: 13px;">
+                <span class="material-icons-round" style="font-size: 40px; display: block; margin-bottom: 8px; opacity: 0.4;">verified_user</span>
+                No se registran alertas clínicas confirmadas con los filtros seleccionados.
+            </div>`;
+        return;
+    }
+
+    const claseTipoBadge = (tipo) => {
+        const t = (tipo || "").toUpperCase();
+        if (t.includes("INTERACC")) return "cdss-badge-interaccion";
+        if (t.includes("ALERGIA")) return "cdss-badge-alergia";
+        return "cdss-badge-sobredosis";
+    };
+
+    cont.innerHTML = `
+        <table class="aud-tabla">
+            <thead>
+                <tr>
+                    <th style="width: 96px;">Fecha</th>
+                    <th style="width: 115px;">Tipo / Servicio</th>
+                    <th style="width: 170px;">Médico Prescriptor</th>
+                    <th style="width: 195px;">Fármaco y Esquema</th>
+                    <th>Detalle Clínico y Paciente</th>
+                    <th style="width: 42px; text-align:center;"></th>
+                </tr>
+            </thead>
+            <tbody>
+                ${filtrados.map(r => `
+                    <tr>
+                        <td style="font-size: 11px; white-space: nowrap;">
+                            <b>${esc((r.fechaHoraDisplay || r.fechaISO || "").split(" ")[0])}</b><br>
+                            <span style="opacity: 0.7;">${esc((r.fechaHoraDisplay || "").split(" ")[1] || "")}</span>
+                        </td>
+                        <td>
+                            <span class="cdss-badge-tipo ${claseTipoBadge(r.tipoAlerta)}">${esc(r.tipoAlerta)}</span>
+                            <div style="margin-top: 5px;"><span class="aud-badge-srv">${esc(r.servicio || "-")}</span></div>
+                        </td>
+                        <td>
+                            <div style="font-weight: 900; font-size: 12px;">${esc(r.medicoNombre || "-")}</div>
+                            <div style="font-size: 10.5px; opacity: 0.75; margin-top: 2px;">RUT: ${esc(r.medicoRut || "S/R")}</div>
+                            <div style="font-size: 10px; opacity: 0.65; margin-top: 2px;">Valida: ${esc(r.registradoPorNombre || "-")}</div>
+                        </td>
+                        <td>
+                            <div style="font-weight: 900; font-size: 12px;">${esc(r.medicamento)}</div>
+                            <div style="font-size: 11px; color: var(--accent-blue); font-weight: 700; margin-top: 2px;">${esc(r.esquema || "-")}</div>
+                        </td>
+                        <td>
+                            <div style="font-size: 11.5px; line-height: 1.4;">${esc(r.detalleAlerta || "Alerta clínica confirmada")}</div>
+                            ${r.observacion ? `<div style="font-size: 11px; color: #ff9800; font-weight: 700; margin-top: 3px;">Obs: "${esc(r.observacion)}"</div>` : ""}
+                            <div style="font-size: 10.5px; opacity: 0.75; margin-top: 4px;">
+                                Paciente: <b>${esc(r.paciente)}</b> · ${esc(r.cama || "-")} · Ficha: ${esc(r.ficha || "S/F")}${r.peso ? ` · ${esc(r.peso)} kg` : ""}
+                            </div>
+                        </td>
+                        <td style="text-align: center;">
+                            <button type="button" onclick="window.eliminarRegistroAuditoriaCDSSQF('${esc(r.id)}')" title="Eliminar registro" style="background: rgba(255,82,82,0.12); color: var(--accent-red); border: none; border-radius: 6px; width: 28px; height: 28px; cursor: pointer;">
+                                <span class="material-icons-round" style="font-size: 16px;">delete_outline</span>
+                            </button>
+                        </td>
+                    </tr>
+                `).join("")}
+            </tbody>
+        </table>
+    `;
+};
+
+window.eliminarRegistroAuditoriaCDSSQF = async function (idDoc) {
+    if (typeof window.esUsuarioRolQF !== "function" || !window.esUsuarioRolQF()) return;
+    if (!confirm("⚠️ ¿Eliminar este registro de la auditoría de alertas clínicas?")) return;
+    try {
+        await deleteDoc(doc(window.db, "auditoria_alertas_cdss", idDoc));
+        window.cacheAuditoriaAlertasCDSS = window.cacheAuditoriaAlertasCDSS.filter(x => x.id !== idDoc);
+        window.renderizarTablaAuditoriaCDSSQF();
+        window.actualizarBotonAuditoriaCDSSMenuInicioQF();
+    } catch (e) {
+        alert("❌ No se pudo eliminar: " + e.message);
+    }
+};
+
+window.exportarCSVAuditoriaCDSSQF = function () {
+    const registros = window.obtenerRegistrosAuditoriaCDSSFiltradosQF();
+    if (registros.length === 0) {
+        alert("⚠️ No hay registros para exportar con los filtros actuales.");
+        return;
+    }
+
+    const escCsv = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const encabezados = [
+        "Fecha y Hora", "Tipo Alerta", "Servicio", "Cama", "Médico Prescriptor", "RUT Médico",
+        "Medicamento(s)", "Esquema Indicado", "Detalle Alerta Clínica", "Observación Confirmación",
+        "Paciente", "N° Ficha", "Peso (kg)", "Diagnóstico", "Validado Por (Farmacia)"
+    ];
+
+    const lineas = [encabezados.map(escCsv).join(";")];
+    registros.forEach(r => {
+        lineas.push([
+            r.fechaHoraDisplay || r.fechaISO,
+            r.tipoAlerta,
+            r.servicio,
+            r.cama,
+            r.medicoNombre,
+            r.medicoRut,
+            r.medicamento,
+            r.esquema,
+            r.detalleAlerta,
+            r.observacion,
+            r.paciente,
+            r.ficha,
+            r.peso,
+            r.diagnostico,
+            r.registradoPorNombre
+        ].map(escCsv).join(";"));
+    });
+
+    const blob = new Blob(["\uFEFF" + lineas.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    const hoy = typeof window.obtenerFechaLocalISO === "function" ? window.obtenerFechaLocalISO() : new Date().toISOString().split("T")[0];
+    a.download = `Auditoria_Alertas_CDSS_${hoy}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+};
+
+window.imprimirInformeAuditoriaCDSSQF = function () {
+    const registros = window.obtenerRegistrosAuditoriaCDSSFiltradosQF();
+    if (registros.length === 0) {
+        alert("⚠️ No hay registros de alertas clínicas para generar el informe con los filtros actuales.");
+        return;
+    }
+
+    const esc = window._escHtmlAudCDSS;
+    const usuario = JSON.parse(sessionStorage.getItem("FarmaPerfil_Sesion") || "{}");
+    const fechaGen = new Date().toLocaleDateString("es-CL");
+    const horaGen = new Date().toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" });
+
+    const filtroTipo = document.getElementById("cdss-filtro-tipo")?.value || "TODOS LOS TIPOS";
+    const filtroSrv = document.getElementById("cdss-filtro-servicio")?.value || "TODOS LOS SERVICIOS";
+    const filtroMed = document.getElementById("cdss-filtro-medico")?.value || "TODOS LOS MÉDICOS";
+    const filtroDesde = document.getElementById("cdss-filtro-desde")?.value || "Inicio";
+    const filtroHasta = document.getElementById("cdss-filtro-hasta")?.value || "Hoy";
+
+    const porMedico = {};
+    const porTipo = {};
+    const porServicio = {};
+    registros.forEach(r => {
+        const m = r.medicoNombre || "NO ESPECIFICADO";
+        const t = r.tipoAlerta || "ALERTA";
+        const s = r.servicio || "SIN SERVICIO";
+        porMedico[m] = (porMedico[m] || 0) + 1;
+        porTipo[t] = (porTipo[t] || 0) + 1;
+        porServicio[s] = (porServicio[s] || 0) + 1;
+    });
+
+    const armarTablaResumen = (mapa) => Object.entries(mapa)
+        .sort((a, b) => b[1] - a[1])
+        .map(([k, c]) => `<tr><td style="font-weight:700;">${esc(k)}</td><td style="text-align:center; font-weight:900;">${c}</td><td style="text-align:center;">${Math.round((c / registros.length) * 100)}%</td></tr>`)
+        .join("");
+
+    const filasDetalle = registros.map((r, idx) => `
+        <tr>
+            <td style="text-align:center;">${idx + 1}</td>
+            <td style="white-space:nowrap;">${esc(r.fechaHoraDisplay || r.fechaISO)}</td>
+            <td style="font-weight:900;">${esc(r.tipoAlerta)}<br><small style="font-weight:700; color:#333;">${esc(r.servicio)} (${esc(r.cama || "-")})</small></td>
+            <td><b>${esc(r.medicoNombre)}</b><br><small style="color:#444;">RUT: ${esc(r.medicoRut || "S/R")}</small></td>
+            <td><b>${esc(r.medicamento)}</b><br><small>${esc(r.esquema || "-")}</small></td>
+            <td>
+                ${esc(r.detalleAlerta)}
+                ${r.observacion ? `<br><b>Obs:</b> ${esc(r.observacion)}` : ""}
+                <br><small style="color:#444;">Pac: ${esc(r.paciente)} · Ficha: ${esc(r.ficha || "S/F")}${r.peso ? ` · ${esc(r.peso)} kg` : ""} · Reg: ${esc(r.registradoPorNombre || "-")}</small>
+            </td>
+        </tr>
+    `).join("");
+
+    const html = `
+        <html>
+        <head>
+            <title>Informe Auditoría Alertas Clínicas CDSS - ${fechaGen}</title>
+            <style>
+                @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&display=swap');
+                body { font-family: 'Inter', sans-serif; color: #000; padding: 18px; margin: 0; background: #fff; }
+                .hdr { display: flex; justify-content: space-between; align-items: center; border-bottom: 2.5px solid #000; padding-bottom: 10px; margin-bottom: 14px; }
+                .hdr h1 { margin: 0; font-size: 16.5px; font-weight: 900; text-transform: uppercase; }
+                .hdr p { margin: 3px 0 0 0; font-size: 11px; color: #333; font-weight: 600; }
+                .meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; background: #f2f2f7; border: 1px solid #000; padding: 8px 12px; border-radius: 6px; font-size: 10.5px; font-weight: 700; margin-bottom: 14px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+                .resumen-grid { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 12px; margin-bottom: 16px; }
+                h2 { font-size: 11.5px; font-weight: 900; text-transform: uppercase; margin: 0 0 6px 0; }
+                table { width: 100%; border-collapse: collapse; font-size: 10px; }
+                th, td { border: 1px solid #000; padding: 5px 6px; vertical-align: top; }
+                th { background: #e5e5ea; font-size: 9.5px; font-weight: 900; text-transform: uppercase; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+                tr { page-break-inside: avoid; }
+                .firma { margin-top: 32px; display: flex; justify-content: flex-end; }
+                .firma-box { width: 260px; text-align: center; }
+                .firma-linea { border-bottom: 1.5px solid #000; height: 32px; margin-bottom: 5px; }
+                @media print {
+                    @page { size: letter landscape; margin: 10mm; }
+                    body { padding: 0; }
+                }
+            </style>
+        </head>
+        <body>
+            <div class="hdr">
+                <div>
+                    <h1>Informe de Auditoría Clínica — Sobredosis, Interacciones y Alergias Confirmadas</h1>
+                    <p>Unidad de Farmacia Hospitalaria · Hospital El Pino · Emitido el ${fechaGen} a las ${horaGen}</p>
+                </div>
+                <div style="text-align: right; font-size: 11px;">
+                    <b>Químico Farmacéutico:</b> ${esc(usuario.nombre || "QF")}<br>
+                    <b>Total Alertas Confirmadas:</b> ${registros.length}
+                </div>
+            </div>
+
+            <div class="meta">
+                <span>TIPO: ${esc(filtroTipo)}</span>
+                <span>SERVICIO: ${esc(filtroSrv)}</span>
+                <span>MÉDICO: ${esc(filtroMed)}</span>
+                <span>PERÍODO: ${esc(filtroDesde)} a ${esc(filtroHasta)}</span>
+            </div>
+
+            <div class="resumen-grid">
+                <div>
+                    <h2>Resumen por Médico Prescriptor</h2>
+                    <table>
+                        <thead><tr><th style="text-align:left;">Médico</th><th style="width:50px;">Casos</th><th style="width:45px;">%</th></tr></thead>
+                        <tbody>${armarTablaResumen(porMedico)}</tbody>
+                    </table>
+                </div>
+                <div>
+                    <h2>Resumen por Tipo de Alerta</h2>
+                    <table>
+                        <thead><tr><th style="text-align:left;">Tipo</th><th style="width:50px;">Casos</th><th style="width:45px;">%</th></tr></thead>
+                        <tbody>${armarTablaResumen(porTipo)}</tbody>
+                    </table>
+                </div>
+                <div>
+                    <h2>Resumen por Servicio Clínico</h2>
+                    <table>
+                        <thead><tr><th style="text-align:left;">Servicio</th><th style="width:50px;">Casos</th><th style="width:45px;">%</th></tr></thead>
+                        <tbody>${armarTablaResumen(porServicio)}</tbody>
+                    </table>
+                </div>
+            </div>
+
+            <h2>Detalle Cronológico de Indicaciones Confirmadas</h2>
+            <table>
+                <thead>
+                    <tr>
+                        <th style="width:24px;">N°</th>
+                        <th style="width:92px;">Fecha / Hora</th>
+                        <th style="width:110px;">Alerta / Servicio</th>
+                        <th style="width:140px;">Médico Prescriptor</th>
+                        <th style="width:170px;">Fármaco y Esquema</th>
+                        <th>Detalle Clínico, Observación y Paciente</th>
+                    </tr>
+                </thead>
+                <tbody>${filasDetalle}</tbody>
+            </table>
+
+            <div class="firma">
+                <div class="firma-box">
+                    <div class="firma-linea"></div>
+                    <b style="font-size:11px;">QF ${esc(usuario.nombre || "QUÍMICO FARMACÉUTICO")}</b><br>
+                    <span style="font-size:10px; color:#444;">Auditoría Farmacia Hospitalaria · Hospital El Pino</span>
+                </div>
+            </div>
+        </body>
+        </html>
+    `;
+
+    const win = window.open("", "_blank");
+    win.document.write(html);
+    win.document.close();
+    setTimeout(() => win.print(), 300);
+};
+
+// Enganchar visibilidad del botón en Menú de Inicio al loguear o volver al menú
+if (typeof window.actualizarVisibilidadBotonesInfoQF === "function" && !window._wrapAuditoriaCDSSMenuQF) {
+    window._wrapAuditoriaCDSSMenuQF = true;
+    const _origVisAudCDSS = window.actualizarVisibilidadBotonesInfoQF;
+    window.actualizarVisibilidadBotonesInfoQF = function () {
+        _origVisAudCDSS();
+        window.actualizarBotonAuditoriaCDSSMenuInicioQF();
+    };
+}
+
+if (typeof window.volverAlMenuPrincipal === "function" && !window._wrapVolverAudCDSSQF) {
+    window._wrapVolverAudCDSSQF = true;
+    const _origVolverAudCDSS = window.volverAlMenuPrincipal;
+    window.volverAlMenuPrincipal = function () {
+        _origVolverAudCDSS();
+        window.actualizarBotonAuditoriaCDSSMenuInicioQF();
+    };
+}
+
+setTimeout(() => {
+    window.actualizarBotonAuditoriaCDSSMenuInicioQF();
+}, 900);
