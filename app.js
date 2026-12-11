@@ -1855,6 +1855,7 @@ window.actualizarSaldosYSidebar = function () {
     window.nuevosSaldosParaManana = {};
 
     let htmlSaldos = ""; let haySaldos = false;
+    window._metaMultidosisActivos = {};
 
     const diccMultidosis = [
         { clave: "hidralazina", capacidad: 30, unidad: "comp.", esCajaComprimidos: true, mgPorUnidad: 50 },
@@ -1953,8 +1954,10 @@ window.actualizarSaldosYSidebar = function () {
                         const valMan = celdaDia.value.replace("✓", "").trim().toUpperCase();
                         if (valMan !== "" && valMan !== "S/I" && valMan !== "-") {
                             const numMan = parseFloat(valMan.replace(",", "."));
+                            const perdidasHoy = parseFloat(celdaDia.dataset.unidadesPerdidas || "0") || 0;
                             if (!isNaN(numMan) && numMan > 0) {
-                                balanceActual += multiData.esCajaComprimidos ? numMan : (numMan * multiData.capacidad);
+                                const efectivas = Math.max(0, numMan - perdidasHoy);
+                                balanceActual += multiData.esCajaComprimidos ? efectivas : (efectivas * multiData.capacidad);
                             }
                             balanceActual -= consumoTotal;
                         }
@@ -1985,6 +1988,19 @@ window.actualizarSaldosYSidebar = function () {
                 const balanceFmt = Math.round(balanceActual * 100) / 100;
                 const etiquetaEnvase = multiData.esCajaComprimidos ? `1 caja (${multiData.capacidad} comp.) dura` : "1 envase dura";
 
+                window._metaMultidosisActivos[multiData.clave] = {
+                    rowId: rowIdFila,
+                    clave: multiData.clave,
+                    medicamento: inputs[0].value.trim(),
+                    capacidad: multiData.capacidad,
+                    unidad: multiData.unidad,
+                    esCajaComprimidos: !!multiData.esCajaComprimidos,
+                    saldoPrevio: saldoPrevioFmt,
+                    balanceActual: balanceFmt,
+                    dosisDiaria: gastoDiarioFmt,
+                    colActiva
+                };
+
                 htmlSaldos += `
                   <div class="nutricion-item" style="border-left: 4px solid var(--accent-green); display:block;">
                     <div style="display:flex; justify-content:space-between; align-items:center;">
@@ -2000,6 +2016,12 @@ window.actualizarSaldosYSidebar = function () {
                             <span class="nutricion-vol" style="color:var(--accent-green); font-weight:bold; margin-top:3px; font-size: 13px;">Queda para mañana: ${balanceFmt} ${multiData.unidad}</span>
                         </div>
                         <span style="font-size:10px; font-weight:bold; color:var(--accent-blue); text-align:right;">${etiquetaEnvase}<br><b style="font-size:16px;">${diasDuracionUnFrasco}</b> días</span>
+                    </div>
+                    <div style="margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--glass-border); display: flex; justify-content: flex-end;">
+                        <button type="button" class="btn-incidencia-multi" onclick="window.abrirModalIncidenciaMultidosis('${encodeURIComponent(multiData.clave)}')">
+                            <span class="material-icons-round" style="font-size: 14px;">report_problem</span>
+                            REPONER / INCIDENCIA
+                        </button>
                     </div>
                   </div>`;
             }
@@ -2024,8 +2046,16 @@ window.actualizarSaldosYSidebar = function () {
                     let celdaDia = inputs[5 + d];
                     if (!celdaDia) break;
                     if (celdaDia.dataset.manual === "true") {
-                        const valMan = celdaDia.value.trim().toUpperCase();
-                        if (valMan !== "" && valMan !== "S/I" && valMan !== "-") balanceActual -= consumoTotal;
+                        const valMan = celdaDia.value.replace("✓", "").trim().toUpperCase();
+                        if (valMan !== "" && valMan !== "S/I" && valMan !== "-") {
+                            const numMan = parseFloat(valMan.replace(",", "."));
+                            const perdidasHoy = parseFloat(celdaDia.dataset.unidadesPerdidas || "0") || 0;
+                            if (!isNaN(numMan) && numMan > 0) {
+                                const efectivas = Math.max(0, numMan - perdidasHoy);
+                                balanceActual += (efectivas * liqData.total);
+                            }
+                            balanceActual -= consumoTotal;
+                        }
                         continue;
                     }
 
@@ -2046,21 +2076,44 @@ window.actualizarSaldosYSidebar = function () {
                 for (let d = limiteColumnas; d < totalCols; d++) { if (inputs[5 + d] && inputs[5 + d].dataset.manual !== "true") { inputs[5 + d].value = ""; window.syncCheckUI(inputs[5 + d]); } }
                 window.nuevosSaldosParaManana[liqName] = balanceActual;
 
+                const liqSaldoPrevFmt = Math.round(saldoPrevio * 10) / 10;
+                const liqBalFmt = Math.round(balanceActual * 10) / 10;
+                const liqGastoFmt = Math.round(consumoDiario * 10) / 10;
+
+                window._metaMultidosisActivos[liqName] = {
+                    rowId: fila.dataset.row,
+                    clave: liqName,
+                    medicamento: inputs[0].value.trim(),
+                    capacidad: liqData.total,
+                    unidad: "mL",
+                    esCajaComprimidos: false,
+                    saldoPrevio: liqSaldoPrevFmt,
+                    balanceActual: liqBalFmt,
+                    dosisDiaria: liqGastoFmt,
+                    colActiva
+                };
+
                 htmlSaldos += `
                   <div class="nutricion-item" style="border-left: 4px solid #0277bd; display:block;">
                     <div style="display:flex; justify-content:space-between; align-items:center;">
                         <span class="nutricion-info" style="text-transform:uppercase;"><span class="material-icons-round" style="font-size:12px; color:#0277bd; margin-right:4px;">water_drop</span>${liqName}</span>
                         <div style="font-size:11px; color:var(--text-muted); display:flex; align-items:center; gap:5px;">
                             Saldo: 
-                            <input type="number" class="input-saldo-manual" data-clave="${liqName}" value="${Math.round(saldoPrevio)}" style="width:60px; font-size:12px; padding:3px; border-radius:4px; border:1px solid var(--glass-border); background:rgba(0,0,0,0.2); color:var(--text-main); text-align:center;">
+                            <input type="number" step="any" class="input-saldo-manual" data-clave="${liqName}" value="${liqSaldoPrevFmt}" style="width:60px; font-size:12px; padding:3px; border-radius:4px; border:1px solid var(--glass-border); background:rgba(0,0,0,0.2); color:var(--text-main); text-align:center;">
                         </div>
                     </div>
                     <div style="margin-top: 10px; display:flex; justify-content:space-between; align-items:flex-end;">
                         <div>
-                            <span class="nutricion-vol" style="color:var(--text-muted);">Gasto: ${Math.round(consumoDiario * 10) / 10} mL / día</span>
-                            <span class="nutricion-vol" style="color:#0277bd; font-weight:bold; margin-top:3px; font-size: 13px;">Queda para mañana: ${Math.round(balanceActual)} mL</span>
+                            <span class="nutricion-vol" style="color:var(--text-muted);">Gasto: ${liqGastoFmt} mL / día</span>
+                            <span class="nutricion-vol" style="color:#0277bd; font-weight:bold; margin-top:3px; font-size: 13px;">Queda para mañana: ${liqBalFmt} mL</span>
                         </div>
                         <span style="font-size:10px; font-weight:bold; color:var(--text-muted); text-align:right;">1 frasco (${liqData.total} mL) dura<br><b style="font-size:16px; color:var(--accent-blue);">${diasDuracionUnFrasco}</b> días</span>
+                    </div>
+                    <div style="margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--glass-border); display: flex; justify-content: flex-end;">
+                        <button type="button" class="btn-incidencia-multi" onclick="window.abrirModalIncidenciaMultidosis('${encodeURIComponent(liqName)}')">
+                            <span class="material-icons-round" style="font-size: 14px;">report_problem</span>
+                            REPONER / INCIDENCIA
+                        </button>
                     </div>
                   </div>`;
             }
@@ -11049,3 +11102,781 @@ window.confirmarConciliacionDia = function () {
     window.renderizarSidebarControlados();
     if (typeof window.programarAutoguardado === "function") window.programarAutoguardado();
 };
+
+// ============================================================================
+// 28. REPOSICIÓN DE MULTIDOSIS Y AUDITORÍA DE MÚLTIPLES DESPACHOS (EXCLUSIVO QF)
+// ============================================================================
+window.MOTIVOS_INCIDENCIA_MULTIDOSIS = [
+    "Extravío en servicio clínico",
+    "Agotado antes de tiempo",
+    "Rotura / Derrame / Falla de envase",
+    "Traslado de servicio sin medicamento",
+    "Contaminación / Cambio de circuito",
+    "Error de almacenamiento o cadena de frío",
+    "Otro motivo"
+];
+
+window.cacheAuditoriaMultidosis = [];
+
+window.obtenerLlaveSaldosMultidosis = function () {
+    const rut = document.getElementById("rut")?.value.trim();
+    if (rut) return rut;
+    const serv = document.getElementById("servicio")?.value || "sin_servicio";
+    const cam = document.getElementById("cama")?.value || "sin_cama";
+    return serv + "_" + cam;
+};
+
+// ----------------------------------------------------------------------------
+// A. MODAL OPERATIVO DE REPOSICIÓN / INCIDENCIA (PANEL DE CONTROL MULTIDOSIS)
+// ----------------------------------------------------------------------------
+window.abrirModalIncidenciaMultidosis = function (claveCodificada) {
+    if (window.isModoHistorico) return;
+    const clave = decodeURIComponent(claveCodificada || "");
+    const meta = window._metaMultidosisActivos?.[clave];
+    if (!meta) return;
+
+    const fila = document.querySelector(`#grillaFila tr[data-row="${meta.rowId}"]`);
+    if (!fila) return;
+
+    const servicioActual = (document.getElementById("servicio")?.value || "").trim().toUpperCase();
+    const camaActual = (document.getElementById("cama")?.value || "").trim();
+    const pacienteActual = (document.getElementById("paciente")?.value || "PACIENTE SIN NOMBRE").trim().toUpperCase();
+    const listaServicios = (window.datosGlobales?.servicios?.length > 0) ? window.datosGlobales.servicios : window.LISTA_SERVICIOS_BASE;
+
+    let modal = document.getElementById("modal-incidencia-multidosis");
+    if (!modal) {
+        modal = document.createElement("div");
+        modal.id = "modal-incidencia-multidosis";
+        modal.className = "modal-overlay";
+        modal.style.cssText = "z-index: 999999999; display: none;";
+        modal.innerHTML = `
+            <div class="modal-container inc-modal-box" style="width: 620px; max-width: 95vw; gap: 14px;">
+                <div class="modal-header" style="justify-content: space-between; align-items: center; border-bottom: 1px solid var(--glass-border); padding-bottom: 12px;">
+                    <div style="display: flex; align-items: center; gap: 13px;">
+                        <span class="material-icons-round icon" style="color: #ff9800; font-size: 36px; background: rgba(255,152,0,0.16); padding: 10px; border-radius: 50%;">report_problem</span>
+                        <div>
+                            <div class="badge-container" style="margin-bottom: 4px;">
+                                <span class="badge" style="background: #ff9800; color: #000;">REPOSICIÓN MULTIDOSIS</span>
+                                <span class="badge inc-badge-auditoria">REGISTRO AUDITORÍA QF</span>
+                            </div>
+                            <div id="inc-titulo-med" style="font-size: 18px; font-weight: 900; color: var(--text-main); text-transform: uppercase;"></div>
+                        </div>
+                    </div>
+                    <button type="button" onclick="window.cerrarModalIncidenciaMultidosis()" style="background: rgba(255,82,82,0.15); color: var(--accent-red); border: none; border-radius: 50%; width: 34px; height: 34px; cursor: pointer; display: flex; align-items: center; justify-content: center;">
+                        <span class="material-icons-round">close</span>
+                    </button>
+                </div>
+
+                <div id="inc-resumen-saldo" class="inc-resumen-saldo"></div>
+
+                <div class="inc-form-panel">
+                    <div style="display: grid; grid-template-columns: 1.2fr 1fr; gap: 12px;">
+                        <div>
+                            <label class="inc-lbl">1. Motivo de la Reposición *</label>
+                            <select id="inc-select-motivo" class="login-input" style="margin: 0; padding: 9px 10px; font-size: 13px; text-align: left; cursor: pointer;"></select>
+                        </div>
+                        <div>
+                            <label class="inc-lbl">2. Servicio Responsable *</label>
+                            <select id="inc-select-servicio" class="login-input" style="margin: 0; padding: 9px 10px; font-size: 13px; text-align: left; cursor: pointer;"></select>
+                        </div>
+                    </div>
+
+                    <div>
+                        <label class="inc-lbl">3. Funcionario que solicita la reposición en sala *</label>
+                        <input type="text" id="inc-input-solicitante" class="login-input" placeholder="Ej: EU Camila Rojas / TENS Juan Pérez" autocomplete="off" style="margin: 0; padding: 9px 12px; font-size: 13px; text-align: left;">
+                    </div>
+
+                    <div>
+                        <label class="inc-lbl">4. Explicación / Detalle para Auditoría QF *</label>
+                        <textarea id="inc-input-explicacion" class="login-input" rows="3" placeholder="Ej: Enfermera indica que el inhalador se extravió durante el traslado desde Urgencia / frasco se quebró al administrarlo..." style="margin: 0; padding: 9px 12px; font-size: 13px; text-align: left; resize: vertical; font-family: inherit;"></textarea>
+                    </div>
+                </div>
+
+                <div style="font-size: 11.5px; color: var(--text-muted); line-height: 1.45; padding: 0 2px;">
+                    ℹ️ Al confirmar, se restablecerá el saldo anterior a <b>0</b>, se marcará nuevamente el despacho del envase en el día activo y quedará registrado en el <b>Informe de Múltiples Despachos</b> (visible exclusivamente para Químicos Farmacéuticos).
+                </div>
+
+                <div class="modal-actions" style="margin-top: 2px; gap: 12px;">
+                    <button type="button" class="btn-entendido" style="flex: 1;" onclick="window.cerrarModalIncidenciaMultidosis()">CANCELAR</button>
+                    <button type="button" id="inc-btn-confirmar" class="btn-validar" style="flex: 1.5; background: linear-gradient(135deg, #ff9800, #f57c00); color: #000; display: flex; align-items: center; justify-content: center; gap: 6px;">
+                        <span class="material-icons-round" style="font-size: 18px;">restart_alt</span>
+                        REPONER ENVASE Y REGISTRAR
+                    </button>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(modal);
+    }
+
+    document.getElementById("inc-titulo-med").textContent = meta.medicamento;
+
+    const selMotivo = document.getElementById("inc-select-motivo");
+    selMotivo.innerHTML = window.MOTIVOS_INCIDENCIA_MULTIDOSIS
+        .map(m => `<option value="${m}">${m}</option>`).join("");
+
+    const selServicio = document.getElementById("inc-select-servicio");
+    selServicio.innerHTML = listaServicios
+        .map(s => `<option value="${s.toUpperCase()}" ${s.toUpperCase() === servicioActual ? "selected" : ""}>${s.toUpperCase()}</option>`).join("");
+
+    const inpSolic = document.getElementById("inc-input-solicitante");
+    const inpExpl = document.getElementById("inc-input-explicacion");
+    inpSolic.value = "";
+    inpExpl.value = "";
+
+    const saldoTeoricoMostrar = meta.saldoPrevio > 0 ? meta.saldoPrevio : meta.balanceActual;
+    const cantReponerTxt = meta.esCajaComprimidos ? `${meta.capacidad} comp. (1 caja)` : `1 envase (${meta.capacidad} ${meta.unidad})`;
+
+    document.getElementById("inc-resumen-saldo").innerHTML = `
+        <div><b>Paciente:</b> ${pacienteActual} (${servicioActual} — ${camaActual})</div>
+        <div style="margin-top: 4px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+            <span>Saldo teórico previo: <b style="color: var(--accent-red);">${saldoTeoricoMostrar} ${meta.unidad}</b></span>
+            <span>Nuevo despacho a marcar: <b style="color: var(--accent-green);">${cantReponerTxt}</b></span>
+        </div>
+    `;
+
+    const btnConfirmar = document.getElementById("inc-btn-confirmar");
+    btnConfirmar.disabled = false;
+    btnConfirmar.onclick = async () => {
+        const motivo = selMotivo.value;
+        const servicioResponsable = selServicio.value;
+        const solicitadoPor = inpSolic.value.trim();
+        const explicacion = inpExpl.value.trim();
+
+        if (!solicitadoPor) {
+            alert("⚠️ Ingrese el nombre del funcionario que solicita la reposición en el servicio.");
+            inpSolic.focus();
+            return;
+        }
+        if (explicacion.length < 5) {
+            alert("⚠️ Ingrese una explicación breve del motivo de la reposición para la auditoría de Farmacia.");
+            inpExpl.focus();
+            return;
+        }
+
+        btnConfirmar.disabled = true;
+        const htmlPrev = btnConfirmar.innerHTML;
+        btnConfirmar.innerHTML = `<span class="material-icons-round" style="font-size: 18px; animation: spin 1.2s linear infinite;">sync</span> REGISTRANDO...`;
+
+        try {
+            await window.ejecutarReposicionMultidosis(meta, fila, {
+                motivo,
+                servicioResponsable,
+                solicitadoPor,
+                explicacion,
+                saldoTeoricoPerdido: saldoTeoricoMostrar
+            });
+            window.cerrarModalIncidenciaMultidosis();
+        } catch (err) {
+            alert("❌ Error al registrar la reposición: " + err.message);
+        } finally {
+            btnConfirmar.disabled = false;
+            btnConfirmar.innerHTML = htmlPrev;
+        }
+    };
+
+    modal.style.display = "flex";
+    void modal.offsetHeight;
+    modal.classList.add("show");
+    setTimeout(() => inpSolic.focus(), 60);
+};
+
+window.cerrarModalIncidenciaMultidosis = function () {
+    const modal = document.getElementById("modal-incidencia-multidosis");
+    if (!modal) return;
+    modal.classList.remove("show");
+    setTimeout(() => modal.style.display = "none", 220);
+};
+
+window.ejecutarReposicionMultidosis = async function (meta, fila, datosIncidencia) {
+    const inputs = fila.querySelectorAll("input");
+    const colActiva = typeof window.obtenerColumnaDiaActivaGrilla === "function"
+        ? window.obtenerColumnaDiaActivaGrilla()
+        : meta.colActiva;
+    const celdaHoy = inputs[5 + colActiva];
+
+    const unidadIncremento = meta.esCajaComprimidos ? meta.capacidad : 1;
+
+    // 1. Resetear el saldo previo guardado localmente a 0
+    const llaveSaldos = window.obtenerLlaveSaldosMultidosis();
+    const saldos = JSON.parse(localStorage.getItem("saldos_" + llaveSaldos)) || {};
+    saldos[meta.clave] = 0;
+    localStorage.setItem("saldos_" + llaveSaldos, JSON.stringify(saldos));
+
+    // 2. Actualizar la celda del día activo
+    if (celdaHoy) {
+        const rawHoy = celdaHoy.value.replace("✓", "").trim().toUpperCase();
+        const numHoy = parseFloat(rawHoy.replace(",", "."));
+        const btnCheck = celdaHoy.nextElementSibling;
+        if (btnCheck && btnCheck.classList.contains("ticked")) {
+            btnCheck.classList.remove("ticked");
+        }
+
+        if (!isNaN(numHoy) && numHoy > 0) {
+            // Ya se había entregado un envase hoy mismo -> sumar reposición y descontar el extraviado del saldo
+            const perdidasPrev = parseFloat(celdaHoy.dataset.unidadesPerdidas || "0") || 0;
+            celdaHoy.dataset.unidadesPerdidas = String(perdidasPrev + unidadIncremento);
+            celdaHoy.value = String(numHoy + unidadIncremento);
+            celdaHoy.dataset.manual = "true";
+            celdaHoy.style.color = "#ff9800";
+            celdaHoy.style.fontWeight = "900";
+            celdaHoy.title = `Incluye reposición (${datosIncidencia.motivo})`;
+            window.syncCheckUI(celdaHoy);
+        } else {
+            // La celda tenía "T", "S/I", "-" o vacía -> liberar para que estampe 1 (o 30) y recalcule saldo limpio
+            delete celdaHoy.dataset.manual;
+            delete celdaHoy.dataset.omitidoConciliacion;
+            delete celdaHoy.dataset.unidadesPerdidas;
+            celdaHoy.value = "";
+            window.syncCheckUI(celdaHoy);
+        }
+    }
+
+    // 3. Recalcular saldos y sidebar al instante
+    window.actualizarSaldosYSidebar();
+    window.programarAutoguardado();
+
+    // 4. Guardar registro de auditoría en Firestore (colección exclusiva de auditoría QF)
+    const usuario = JSON.parse(sessionStorage.getItem("FarmaPerfil_Sesion") || "{}");
+    const ahora = new Date();
+    const idReg = `REP_${Date.now()}_${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+
+    const fechaISO = typeof window.obtenerFechaLocalISO === "function"
+        ? window.obtenerFechaLocalISO(ahora)
+        : ahora.toISOString().split("T")[0];
+    const fechaHoraDisplay = `${ahora.toLocaleDateString("es-CL")} ${ahora.toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" })}`;
+
+    const rutPlano = (document.getElementById("rut")?.value || "").trim();
+    const registroAuditoria = {
+        id: idReg,
+        timestamp: Date.now(),
+        fechaISO,
+        fechaHoraDisplay,
+        servicioResponsable: datosIncidencia.servicioResponsable,
+        servicioActualPaciente: (document.getElementById("servicio")?.value || "").trim().toUpperCase(),
+        cama: (document.getElementById("cama")?.value || "").trim(),
+        paciente: (document.getElementById("paciente")?.value || "PACIENTE SIN NOMBRE").trim().toUpperCase(),
+        ficha: (document.getElementById("ficha")?.value || "").trim(),
+        rut_Vault: window.cifrarDatoSensible(rutPlano),
+        medicamento: meta.medicamento,
+        claveMultidosis: meta.clave,
+        unidadesRepuestas: unidadIncremento,
+        unidadDespacho: meta.esCajaComprimidos ? `comp. (1 caja)` : `envase`,
+        saldoTeoricoPerdido: datosIncidencia.saldoTeoricoPerdido,
+        unidadSaldo: meta.unidad,
+        motivo: datosIncidencia.motivo,
+        solicitadoPor: datosIncidencia.solicitadoPor,
+        explicacion: datosIncidencia.explicacion,
+        registradoPorNombre: usuario.nombre || "Farmacia",
+        registradoPorRol: usuario.rol || "Clínico"
+    };
+
+    await setDoc(doc(window.db, "auditoria_multidosis", idReg), registroAuditoria);
+
+    window.mostrarToastFarmacia(
+        `<b>${meta.medicamento}</b> repuesto (+${unidadIncremento}) y registrado en auditoría por <b>${datosIncidencia.motivo}</b>.`,
+        "🔄 Reposición Multidosis Aplicada"
+    );
+};
+
+// ----------------------------------------------------------------------------
+// B. BOTÓN EN MENÚ DE INICIO Y PANEL DE AUDITORÍA (EXCLUSIVO QUÍMICO FARMACÉUTICO)
+// ----------------------------------------------------------------------------
+window.actualizarBotonAuditoriaMenuInicioQF = async function () {
+    const pasoServicio = document.getElementById("loginStepService");
+    if (!pasoServicio) return;
+
+    const esQF = typeof window.esUsuarioRolQF === "function" ? window.esUsuarioRolQF() : false;
+    let wrapper = document.getElementById("wrapper-btn-auditoria-qf");
+
+    if (!esQF) {
+        if (wrapper) wrapper.style.display = "none";
+        return;
+    }
+
+    if (!wrapper) {
+        wrapper = document.createElement("div");
+        wrapper.id = "wrapper-btn-auditoria-qf";
+        wrapper.style.cssText = "margin-top: 12px;";
+        wrapper.innerHTML = `
+            <button type="button" id="btnAuditoriaMultidosisQF" onclick="window.abrirModalAuditoriaMultidosisQF()"
+                style="width: 100%; padding: 11px 14px; border-radius: 10px; border: 1.5px solid #ff9800; background: rgba(255, 152, 0, 0.14); color: #ffab00; font-weight: 900; font-size: 12px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px; transition: 0.2s; letter-spacing: 0.4px;">
+                <span class="material-icons-round" style="font-size: 18px;">assessment</span>
+                <span>AUDITORÍA MÚLTIPLES DESPACHOS (QF)</span>
+                <span id="badge-count-auditoria-qf" style="display: none; background: #ff9800; color: #000; font-size: 10px; font-weight: 900; padding: 2px 7px; border-radius: 12px;">0</span>
+            </button>
+        `;
+        pasoServicio.appendChild(wrapper);
+    }
+
+    wrapper.style.display = "block";
+
+    // Actualizar contador silencioso para el QF
+    try {
+        if (window.db) {
+            const snap = await getDocs(collection(window.db, "auditoria_multidosis"));
+            const badge = document.getElementById("badge-count-auditoria-qf");
+            if (badge) {
+                if (snap.size > 0) {
+                    badge.textContent = snap.size;
+                    badge.style.display = "inline-block";
+                } else {
+                    badge.style.display = "none";
+                }
+            }
+        }
+    } catch (e) { }
+};
+
+window.abrirModalAuditoriaMultidosisQF = async function () {
+    if (typeof window.esUsuarioRolQF !== "function" || !window.esUsuarioRolQF()) {
+        alert("🔒 ACCESO EXCLUSIVO\n\nEste panel de auditoría es visible únicamente para profesionales con rol Químico Farmacéutico.");
+        return;
+    }
+
+    let modal = document.getElementById("modal-auditoria-multidosis");
+    if (!modal) {
+        modal = document.createElement("div");
+        modal.id = "modal-auditoria-multidosis";
+        modal.className = "modal-overlay";
+        modal.style.cssText = "z-index: 999999999; display: none;";
+        modal.innerHTML = `
+            <div class="modal-container aud-modal-box" style="width: 980px; max-width: 96vw; max-height: 92vh; display: flex; flex-direction: column; gap: 12px;">
+                <div class="modal-header" style="justify-content: space-between; align-items: center; border-bottom: 1px solid var(--glass-border); padding-bottom: 12px;">
+                    <div style="display: flex; align-items: center; gap: 12px;">
+                        <span class="material-icons-round icon" style="color: #ff9800; font-size: 38px; background: rgba(255,152,0,0.14); padding: 10px; border-radius: 50%;">assessment</span>
+                        <div>
+                            <div class="badge-container" style="margin-bottom: 3px;">
+                                <span class="badge" style="background: #ff9800; color: #000;">EXCLUSIVO QUÍMICO FARMACÉUTICO</span>
+                            </div>
+                            <div style="font-size: 19px; font-weight: 900; color: var(--text-main); text-transform: uppercase;">
+                                AUDITORÍA DE MÚLTIPLES DESPACHOS (MULTIDOSIS)
+                            </div>
+                            <div style="color: var(--text-muted); font-size: 12px; margin-top: 2px;">
+                                Registro de reposiciones por extravío, agotamiento anticipado o incidencias por servicio clínico.
+                            </div>
+                        </div>
+                    </div>
+                    <button type="button" onclick="window.cerrarModalAuditoriaMultidosisQF()" style="background: rgba(255,82,82,0.15); color: var(--accent-red); border: none; border-radius: 50%; width: 36px; height: 36px; cursor: pointer; display: flex; align-items: center; justify-content: center;">
+                        <span class="material-icons-round">close</span>
+                    </button>
+                </div>
+
+                <!-- Filtros -->
+                <div class="aud-filtros-bar">
+                    <select id="aud-filtro-servicio" class="login-input" style="margin: 0; padding: 7px 10px; font-size: 12px; width: auto;" onchange="window.renderizarTablaAuditoriaQF()"></select>
+                    <select id="aud-filtro-motivo" class="login-input" style="margin: 0; padding: 7px 10px; font-size: 12px; width: auto;" onchange="window.renderizarTablaAuditoriaQF()"></select>
+                    <div style="display: flex; align-items: center; gap: 5px;">
+                        <span style="font-size: 10.5px; font-weight: 800; color: var(--text-muted);">DESDE:</span>
+                        <input type="date" id="aud-filtro-desde" class="login-input" style="margin: 0; padding: 6px 8px; font-size: 11.5px; width: auto;" onchange="window.renderizarTablaAuditoriaQF()">
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 5px;">
+                        <span style="font-size: 10.5px; font-weight: 800; color: var(--text-muted);">HASTA:</span>
+                        <input type="date" id="aud-filtro-hasta" class="login-input" style="margin: 0; padding: 6px 8px; font-size: 11.5px; width: auto;" onchange="window.renderizarTablaAuditoriaQF()">
+                    </div>
+                    <input type="text" id="aud-filtro-texto" class="login-input" placeholder="🔍 Fármaco, solicitante, paciente o explicación..." style="margin: 0; padding: 7px 12px; font-size: 12px; flex: 1; min-width: 180px; text-align: left;" oninput="window.renderizarTablaAuditoriaQF()">
+                </div>
+
+                <!-- KPIs dinámicos -->
+                <div id="aud-kpis-grid" style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;"></div>
+
+                <!-- Tabla de registros -->
+                <div id="aud-contenedor-tabla" style="flex: 1; overflow-y: auto; max-height: 390px; border: 1px solid var(--glass-border); border-radius: 12px; background: rgba(0,0,0,0.12);"></div>
+
+                <div class="modal-actions" style="margin-top: 4px; justify-content: space-between; gap: 10px;">
+                    <button type="button" class="btn-entendido" style="flex: 0.6;" onclick="window.cerrarModalAuditoriaMultidosisQF()">CERRAR</button>
+                    <button type="button" class="btn-entendido" style="flex: 1; border-color: var(--accent-green); color: var(--accent-green); display: flex; align-items: center; justify-content: center; gap: 6px;" onclick="window.exportarCSVAuditoriaMultidosisQF()">
+                        <span class="material-icons-round" style="font-size: 18px;">download</span>
+                        EXPORTAR EXCEL (CSV)
+                    </button>
+                    <button type="button" class="btn-validar" style="flex: 1.4; background: linear-gradient(135deg, #ff9800, #f57c00); color: #000; font-weight: 900; display: flex; align-items: center; justify-content: center; gap: 6px;" onclick="window.imprimirInformeAuditoriaMultidosisQF()">
+                        <span class="material-icons-round" style="font-size: 18px;">print</span>
+                        GENERAR INFORME DE AUDITORÍA (PDF)
+                    </button>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(modal);
+    }
+
+    const listaServicios = (window.datosGlobales?.servicios?.length > 0) ? window.datosGlobales.servicios : window.LISTA_SERVICIOS_BASE;
+    document.getElementById("aud-filtro-servicio").innerHTML =
+        `<option value="">Todos los servicios</option>` +
+        listaServicios.map(s => `<option value="${s.toUpperCase()}">${s.toUpperCase()}</option>`).join("");
+
+    document.getElementById("aud-filtro-motivo").innerHTML =
+        `<option value="">Todos los motivos</option>` +
+        window.MOTIVOS_INCIDENCIA_MULTIDOSIS.map(m => `<option value="${m}">${m}</option>`).join("");
+
+    document.getElementById("aud-filtro-desde").value = "";
+    document.getElementById("aud-filtro-hasta").value = "";
+    document.getElementById("aud-filtro-texto").value = "";
+
+    const contTabla = document.getElementById("aud-contenedor-tabla");
+    contTabla.innerHTML = `<div style="text-align:center; padding:45px; color:var(--text-muted); font-size:13px;"><span class="material-icons-round" style="font-size:34px; animation:spin 1.5s linear infinite; display:block; margin-bottom:8px;">sync</span>Cargando registros de auditoría desde Firestore...</div>`;
+
+    modal.style.display = "flex";
+    void modal.offsetHeight;
+    modal.classList.add("show");
+
+    try {
+        const snap = await getDocs(collection(window.db, "auditoria_multidosis"));
+        const lista = [];
+        snap.forEach(docSnap => {
+            const d = docSnap.data();
+            d.id = docSnap.id;
+            lista.push(d);
+        });
+        lista.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+        window.cacheAuditoriaMultidosis = lista;
+        window.renderizarTablaAuditoriaQF();
+    } catch (err) {
+        contTabla.innerHTML = `<div style="text-align:center; padding:35px; color:var(--accent-red);">❌ Error al leer auditoría: ${err.message}</div>`;
+    }
+};
+
+window.cerrarModalAuditoriaMultidosisQF = function () {
+    const modal = document.getElementById("modal-auditoria-multidosis");
+    if (!modal) return;
+    modal.classList.remove("show");
+    setTimeout(() => modal.style.display = "none", 220);
+};
+
+window.obtenerRegistrosAuditoriaFiltradosQF = function () {
+    const srv = (document.getElementById("aud-filtro-servicio")?.value || "").toUpperCase();
+    const mot = document.getElementById("aud-filtro-motivo")?.value || "";
+    const desde = document.getElementById("aud-filtro-desde")?.value || "";
+    const hasta = document.getElementById("aud-filtro-hasta")?.value || "";
+    const txt = window.quitarTildes((document.getElementById("aud-filtro-texto")?.value || "").trim().toLowerCase());
+
+    return (window.cacheAuditoriaMultidosis || []).filter(r => {
+        if (srv && (r.servicioResponsable || "").toUpperCase() !== srv) return false;
+        if (mot && r.motivo !== mot) return false;
+        if (desde && (r.fechaISO || "") < desde) return false;
+        if (hasta && (r.fechaISO || "") > hasta) return false;
+        if (txt) {
+            const bolsa = window.quitarTildes([
+                r.medicamento, r.servicioResponsable, r.motivo, r.solicitadoPor,
+                r.explicacion, r.paciente, r.ficha, r.registradoPorNombre
+            ].join(" ").toLowerCase());
+            if (!bolsa.includes(txt)) return false;
+        }
+        return true;
+    });
+};
+
+window.renderizarTablaAuditoriaQF = function () {
+    const filtrados = window.obtenerRegistrosAuditoriaFiltradosQF();
+    const kpis = document.getElementById("aud-kpis-grid");
+    const cont = document.getElementById("aud-contenedor-tabla");
+
+    // Calcular top servicio y top fármaco
+    const conteoSrv = {};
+    const conteoMed = {};
+    filtrados.forEach(r => {
+        const s = r.servicioResponsable || "SIN SERVICIO";
+        const m = r.medicamento || "SIN FÁRMACO";
+        conteoSrv[s] = (conteoSrv[s] || 0) + 1;
+        conteoMed[m] = (conteoMed[m] || 0) + 1;
+    });
+
+    const topSrv = Object.entries(conteoSrv).sort((a, b) => b[1] - a[1])[0];
+    const topMed = Object.entries(conteoMed).sort((a, b) => b[1] - a[1])[0];
+
+    if (kpis) {
+        kpis.innerHTML = `
+            <div class="aud-kpi-card" style="border-left: 4px solid #ff9800;">
+                <small>Total Re-despachos</small>
+                <b style="color: #ff9800; font-size: 20px;">${filtrados.length}</b>
+            </div>
+            <div class="aud-kpi-card" style="border-left: 4px solid var(--accent-red);">
+                <small>Servicio con más incidencias</small>
+                <b style="color: var(--accent-red); font-size: 13.5px;">${topSrv ? `${topSrv[0]} (${topSrv[1]})` : "—"}</b>
+            </div>
+            <div class="aud-kpi-card" style="border-left: 4px solid var(--accent-blue);">
+                <small>Fármaco más repuesto</small>
+                <b style="color: var(--accent-blue); font-size: 13.5px;">${topMed ? `${topMed[0]} (${topMed[1]})` : "—"}</b>
+            </div>
+        `;
+    }
+
+    if (!cont) return;
+
+    if (filtrados.length === 0) {
+        cont.innerHTML = `
+            <div style="text-align: center; padding: 45px 20px; color: var(--text-muted); font-size: 13px;">
+                <span class="material-icons-round" style="font-size: 40px; display: block; margin-bottom: 8px; opacity: 0.4;">verified</span>
+                No se registran múltiples despachos con los filtros seleccionados.
+            </div>`;
+        return;
+    }
+
+    cont.innerHTML = `
+        <table class="aud-tabla">
+            <thead>
+                <tr>
+                    <th style="width: 105px;">Fecha</th>
+                    <th style="width: 115px;">Servicio Resp.</th>
+                    <th style="width: 175px;">Fármaco / Saldo Perdido</th>
+                    <th style="width: 145px;">Motivo / Solicitante</th>
+                    <th>Explicación y Paciente</th>
+                    <th style="width: 42px; text-align:center;"></th>
+                </tr>
+            </thead>
+            <tbody>
+                ${filtrados.map(r => `
+                    <tr>
+                        <td style="font-size: 11px; white-space: nowrap;">
+                            <b>${(r.fechaHoraDisplay || r.fechaISO || "").split(" ")[0]}</b><br>
+                            <span style="opacity: 0.7;">${(r.fechaHoraDisplay || "").split(" ")[1] || ""}</span>
+                        </td>
+                        <td>
+                            <span class="aud-badge-srv">${r.servicioResponsable || "-"}</span>
+                        </td>
+                        <td>
+                            <div style="font-weight: 900; font-size: 12.5px;">${r.medicamento}</div>
+                            <div style="font-size: 10.5px; color: var(--accent-red); font-weight: 700; margin-top: 2px;">
+                                +${r.unidadesRepuestas} ${r.unidadDespacho || "env."} · Restaban ${r.saldoTeoricoPerdido ?? 0} ${r.unidadSaldo || ""}
+                            </div>
+                        </td>
+                        <td>
+                            <div style="font-weight: 800; font-size: 11.5px; color: #ff9800;">${r.motivo}</div>
+                            <div style="font-size: 11px; margin-top: 3px;">Solicita: <b>${r.solicitadoPor}</b></div>
+                            <div style="font-size: 10px; opacity: 0.7;">Despacha: ${r.registradoPorNombre || "-"}</div>
+                        </td>
+                        <td>
+                            <div style="font-size: 12px; line-height: 1.4;">"${r.explicacion}"</div>
+                            <div style="font-size: 10.5px; opacity: 0.75; margin-top: 4px;">
+                                Paciente: <b>${r.paciente}</b> · ${r.cama || ""} · Ficha: ${r.ficha || "S/F"}
+                            </div>
+                        </td>
+                        <td style="text-align: center;">
+                            <button type="button" onclick="window.eliminarRegistroAuditoriaQF('${r.id}')" title="Eliminar registro" style="background: rgba(255,82,82,0.12); color: var(--accent-red); border: none; border-radius: 6px; width: 28px; height: 28px; cursor: pointer;">
+                                <span class="material-icons-round" style="font-size: 16px;">delete_outline</span>
+                            </button>
+                        </td>
+                    </tr>
+                `).join("")}
+            </tbody>
+        </table>
+    `;
+};
+
+window.eliminarRegistroAuditoriaQF = async function (idDoc) {
+    if (typeof window.esUsuarioRolQF !== "function" || !window.esUsuarioRolQF()) return;
+    if (!confirm("⚠️ ¿Eliminar este registro de la auditoría de múltiples despachos?")) return;
+    try {
+        await deleteDoc(doc(window.db, "auditoria_multidosis", idDoc));
+        window.cacheAuditoriaMultidosis = window.cacheAuditoriaMultidosis.filter(x => x.id !== idDoc);
+        window.renderizarTablaAuditoriaQF();
+        window.actualizarBotonAuditoriaMenuInicioQF();
+    } catch (e) {
+        alert("❌ No se pudo eliminar: " + e.message);
+    }
+};
+
+window.exportarCSVAuditoriaMultidosisQF = function () {
+    const registros = window.obtenerRegistrosAuditoriaFiltradosQF();
+    if (registros.length === 0) {
+        alert("⚠️ No hay registros para exportar con los filtros actuales.");
+        return;
+    }
+
+    const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const encabezados = [
+        "Fecha y Hora", "Servicio Responsable", "Medicamento", "Unidades Repuestas",
+        "Saldo Teórico Perdido", "Unidad Saldo", "Motivo", "Solicitado Por (Servicio)",
+        "Explicación", "Paciente", "Cama", "N° Ficha", "Registrado Por (Farmacia)"
+    ];
+
+    const lineas = [encabezados.map(esc).join(";")];
+    registros.forEach(r => {
+        lineas.push([
+            r.fechaHoraDisplay || r.fechaISO,
+            r.servicioResponsable,
+            r.medicamento,
+            r.unidadesRepuestas,
+            r.saldoTeoricoPerdido,
+            r.unidadSaldo,
+            r.motivo,
+            r.solicitadoPor,
+            r.explicacion,
+            r.paciente,
+            r.cama,
+            r.ficha,
+            r.registradoPorNombre
+        ].map(esc).join(";"));
+    });
+
+    const blob = new Blob(["\uFEFF" + lineas.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `Auditoria_Multidosis_${window.obtenerFechaLocalISO()}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+};
+
+window.imprimirInformeAuditoriaMultidosisQF = function () {
+    const registros = window.obtenerRegistrosAuditoriaFiltradosQF();
+    if (registros.length === 0) {
+        alert("⚠️ No hay registros de auditoría para generar el informe con los filtros actuales.");
+        return;
+    }
+
+    const usuario = JSON.parse(sessionStorage.getItem("FarmaPerfil_Sesion") || "{}");
+    const fechaGen = new Date().toLocaleDateString("es-CL");
+    const horaGen = new Date().toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" });
+
+    const filtroSrv = document.getElementById("aud-filtro-servicio")?.value || "TODOS LOS SERVICIOS";
+    const filtroMot = document.getElementById("aud-filtro-motivo")?.value || "TODOS LOS MOTIVOS";
+    const filtroDesde = document.getElementById("aud-filtro-desde")?.value || "Inicio";
+    const filtroHasta = document.getElementById("aud-filtro-hasta")?.value || "Hoy";
+
+    // Resúmenes agrupados por Servicio y por Motivo
+    const porServicio = {};
+    const porMotivo = {};
+    registros.forEach(r => {
+        const s = r.servicioResponsable || "SIN SERVICIO";
+        const m = r.motivo || "SIN MOTIVO";
+        porServicio[s] = (porServicio[s] || 0) + 1;
+        porMotivo[m] = (porMotivo[m] || 0) + 1;
+    });
+
+    const filasResumenSrv = Object.entries(porServicio)
+        .sort((a, b) => b[1] - a[1])
+        .map(([s, c]) => `<tr><td style="font-weight:700;">${s}</td><td style="text-align:center; font-weight:900;">${c}</td><td style="text-align:center;">${Math.round((c / registros.length) * 100)}%</td></tr>`)
+        .join("");
+
+    const filasResumenMot = Object.entries(porMotivo)
+        .sort((a, b) => b[1] - a[1])
+        .map(([m, c]) => `<tr><td style="font-weight:700;">${m}</td><td style="text-align:center; font-weight:900;">${c}</td><td style="text-align:center;">${Math.round((c / registros.length) * 100)}%</td></tr>`)
+        .join("");
+
+    const filasDetalle = registros.map((r, idx) => `
+        <tr>
+            <td style="text-align:center;">${idx + 1}</td>
+            <td style="white-space:nowrap;">${r.fechaHoraDisplay || r.fechaISO}</td>
+            <td style="font-weight:800;">${r.servicioResponsable}</td>
+            <td><b>${r.medicamento}</b><br><small>+${r.unidadesRepuestas} ${r.unidadDespacho || "env."} (Saldo prev: ${r.saldoTeoricoPerdido ?? 0} ${r.unidadSaldo || ""})</small></td>
+            <td><b>${r.motivo}</b></td>
+            <td>${r.solicitadoPor}<br><small style="color:#444;">Reg: ${r.registradoPorNombre || "-"}</small></td>
+            <td>${r.explicacion}<br><small style="color:#444;">Pac: ${r.paciente} (${r.cama || "-"} · F:${r.ficha || "S/F"})</small></td>
+        </tr>
+    `).join("");
+
+    const html = `
+        <html>
+        <head>
+            <title>Informe Auditoría Múltiples Despachos - ${fechaGen}</title>
+            <style>
+                @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&display=swap');
+                body { font-family: 'Inter', sans-serif; color: #000; padding: 18px; margin: 0; background: #fff; }
+                .hdr { display: flex; justify-content: space-between; align-items: center; border-bottom: 2.5px solid #000; padding-bottom: 10px; margin-bottom: 14px; }
+                .hdr h1 { margin: 0; font-size: 17px; font-weight: 900; text-transform: uppercase; }
+                .hdr p { margin: 3px 0 0 0; font-size: 11px; color: #333; font-weight: 600; }
+                .meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; background: #f2f2f7; border: 1px solid #000; padding: 8px 12px; border-radius: 6px; font-size: 11px; font-weight: 700; margin-bottom: 14px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+                .resumen-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 16px; }
+                h2 { font-size: 12px; font-weight: 900; text-transform: uppercase; margin: 0 0 6px 0; }
+                table { width: 100%; border-collapse: collapse; font-size: 10.5px; }
+                th, td { border: 1px solid #000; padding: 5px 7px; vertical-align: top; }
+                th { background: #e5e5ea; font-size: 10px; font-weight: 900; text-transform: uppercase; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+                tr { page-break-inside: avoid; }
+                .firma { margin-top: 34px; display: flex; justify-content: flex-end; }
+                .firma-box { width: 260px; text-align: center; }
+                .firma-linea { border-bottom: 1.5px solid #000; height: 32px; margin-bottom: 5px; }
+                @media print {
+                    @page { size: letter landscape; margin: 10mm; }
+                    body { padding: 0; }
+                }
+            </style>
+        </head>
+        <body>
+            <div class="hdr">
+                <div>
+                    <h1>Informe de Auditoría — Múltiples Despachos (Multidosis)</h1>
+                    <p>Unidad de Farmacia Hospitalaria · Hospital El Pino · Emitido el ${fechaGen} a las ${horaGen}</p>
+                </div>
+                <div style="text-align: right; font-size: 11px;">
+                    <b>Químico Farmacéutico:</b> ${usuario.nombre || "QF"}<br>
+                    <b>Total Incidencias:</b> ${registros.length}
+                </div>
+            </div>
+
+            <div class="meta">
+                <span>SERVICIO: ${filtroSrv}</span>
+                <span>MOTIVO: ${filtroMot}</span>
+                <span>PERÍODO: ${filtroDesde} a ${filtroHasta}</span>
+            </div>
+
+            <div class="resumen-grid">
+                <div>
+                    <h2>Resumen por Servicio Responsable</h2>
+                    <table>
+                        <thead><tr><th style="text-align:left;">Servicio</th><th style="width:65px;">Casos</th><th style="width:55px;">%</th></tr></thead>
+                        <tbody>${filasResumenSrv}</tbody>
+                    </table>
+                </div>
+                <div>
+                    <h2>Resumen por Motivo Declarado</h2>
+                    <table>
+                        <thead><tr><th style="text-align:left;">Motivo</th><th style="width:65px;">Casos</th><th style="width:55px;">%</th></tr></thead>
+                        <tbody>${filasResumenMot}</tbody>
+                    </table>
+                </div>
+            </div>
+
+            <h2>Detalle Cronológico de Reposiciones</h2>
+            <table>
+                <thead>
+                    <tr>
+                        <th style="width:26px;">N°</th>
+                        <th style="width:95px;">Fecha / Hora</th>
+                        <th style="width:90px;">Servicio Resp.</th>
+                        <th style="width:165px;">Medicamento / Saldo Perdido</th>
+                        <th style="width:125px;">Motivo</th>
+                        <th style="width:130px;">Solicitante (Sala)</th>
+                        <th>Explicación y Paciente</th>
+                    </tr>
+                </thead>
+                <tbody>${filasDetalle}</tbody>
+            </table>
+
+            <div class="firma">
+                <div class="firma-box">
+                    <div class="firma-linea"></div>
+                    <b style="font-size:11px;">QF ${usuario.nombre || "QUÍMICO FARMACÉUTICO"}</b><br>
+                    <span style="font-size:10px; color:#444;">Auditoría Farmacia Hospitalaria · Hospital El Pino</span>
+                </div>
+            </div>
+        </body>
+        </html>
+    `;
+
+    const win = window.open("", "_blank");
+    win.document.write(html);
+    win.document.close();
+    setTimeout(() => win.print(), 300);
+};
+
+// Enganchar visibilidad del botón de Auditoría en Menú de Inicio al loguear o volver al menú
+if (typeof window.actualizarVisibilidadBotonesInfoQF === "function" && !window._wrapAuditoriaMenuQF) {
+    window._wrapAuditoriaMenuQF = true;
+    const _origVisAud = window.actualizarVisibilidadBotonesInfoQF;
+    window.actualizarVisibilidadBotonesInfoQF = function () {
+        _origVisAud();
+        window.actualizarBotonAuditoriaMenuInicioQF();
+    };
+}
+
+if (typeof window.volverAlMenuPrincipal === "function" && !window._wrapVolverAudQF) {
+    window._wrapVolverAudQF = true;
+    const _origVolverAud = window.volverAlMenuPrincipal;
+    window.volverAlMenuPrincipal = function () {
+        _origVolverAud();
+        window.actualizarBotonAuditoriaMenuInicioQF();
+    };
+}
+
+setTimeout(() => {
+    window.actualizarBotonAuditoriaMenuInicioQF();
+}, 800);
