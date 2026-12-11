@@ -11918,6 +11918,8 @@ window.prepararPanelConfirmacionAuditoriaCDSS = function (tipoEtiqueta) {
         window.configurarAutocompletadoBidireccionalMedico();
     }
 
+    const textoAvisoAud = `<b>Control de Auditoría QF (${window._escHtmlAudCDSS(tipoEtiqueta)}):</b> Solo se guardará registro al ingresar el médico y presionar <b>DOSIS ACEPTADA</b>. Si fue un error de digitación (ej. un cero de más), presione <b>CERRAR</b> y corrija la celda.`;
+
     let bloqueExtra = document.getElementById("bloque-extra-auditoria-cdss");
     if (!bloqueExtra) {
         bloqueExtra = document.createElement("div");
@@ -11927,13 +11929,15 @@ window.prepararPanelConfirmacionAuditoriaCDSS = function (tipoEtiqueta) {
             <input type="text" id="modal-aud-obs-cdss" placeholder="Justificación clínica / observación del médico (opcional)..." autocomplete="off" class="cdss-aud-obs-input">
             <div class="cdss-aud-aviso-antitipo">
                 <span class="material-icons-round" style="font-size: 16px; flex-shrink: 0;">verified_user</span>
-                <span><b>Control de Auditoría QF (${window._escHtmlAudCDSS(tipoEtiqueta)}):</b> Solo se guardará registro al ingresar el médico y confirmar. Si fue un error de digitación (ej. un cero de más), presione <b>ENTENDIDO</b> y corrija la celda.</span>
+                <span id="modal-aud-aviso-texto">${textoAvisoAud}</span>
             </div>
         `;
         panelDoctor.appendChild(bloqueExtra);
     } else {
         const inpObs = document.getElementById("modal-aud-obs-cdss");
         if (inpObs) inpObs.value = "";
+        const spanAviso = document.getElementById("modal-aud-aviso-texto");
+        if (spanAviso) spanAviso.innerHTML = textoAvisoAud;
     }
 };
 
