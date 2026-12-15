@@ -10237,9 +10237,7 @@ window.LISTA_PSICOTROPICOS_HEP = [
     "clonazepam",
     "diazepam",
     "lorazepam",
-    "metilfenidato",
-    "midazolam",
-    "modafinilo"
+    "midazolam"
 ];
 
 window.LISTA_ESTUPEFACIENTES_HEP = [
@@ -10250,6 +10248,7 @@ window.LISTA_ESTUPEFACIENTES_HEP = [
     "petidina",
     "ketamina",
     "fenobarbital",
+    "metilfenidato",
     "remifentanilo"
 ];
 
