@@ -2608,3 +2608,91 @@ body.light-theme .input-nuevo-concil {
         display: none !important;
     }
 }
+
+/* =========================================================
+   REORDENAMIENTO DE MEDICAMENTOS (DRAG & DROP EN GRILLA)
+   ========================================================= */
+@media screen {
+    #grillaFila tr td:first-child {
+        position: relative;
+    }
+
+    #grillaFila tr td:first-child input[data-lista="nombres"] {
+        padding-left: 22px !important;
+    }
+
+    .btn-drag-fila {
+        position: absolute;
+        left: 2px;
+        top: 50%;
+        transform: translateY(-50%);
+        width: 18px;
+        height: 22px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--text-muted);
+        opacity: 0;
+        pointer-events: none;
+        cursor: grab;
+        border-radius: 4px;
+        z-index: 6;
+        user-select: none;
+        transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease;
+    }
+
+    .btn-drag-fila.activo {
+        opacity: 0.45;
+        pointer-events: auto;
+    }
+
+    #grillaFila tr:hover .btn-drag-fila.activo,
+    .btn-drag-fila.activo:hover {
+        opacity: 1;
+        color: var(--accent-blue);
+        background: rgba(64, 196, 255, 0.12);
+    }
+
+    .btn-drag-fila.activo:active {
+        cursor: grabbing;
+    }
+
+    body.light-theme #grillaFila tr:hover .btn-drag-fila.activo,
+    body.light-theme .btn-drag-fila.activo:hover {
+        color: #0284c7;
+        background: rgba(2, 132, 199, 0.12);
+    }
+
+    #grillaFila tr.fila-arrastrando {
+        opacity: 0.42;
+        background: rgba(64, 196, 255, 0.14) !important;
+    }
+
+    /* Línea guía azul exacta donde caerá la fila arrastrada */
+    #grillaFila tr.fila-drop-arriba td {
+        box-shadow: inset 0 3px 0 0 #0284c7 !important;
+    }
+
+    #grillaFila tr.fila-drop-abajo td {
+        box-shadow: inset 0 -3px 0 0 #0284c7 !important;
+    }
+
+    @keyframes flashFilaMovida {
+        0% { background-color: rgba(0, 230, 118, 0.28); }
+        100% { background-color: transparent; }
+    }
+
+    #grillaFila tr.fila-recien-movida td {
+        animation: flashFilaMovida 0.85s ease-out;
+    }
+}
+
+@media print {
+    .btn-drag-fila {
+        display: none !important;
+    }
+
+    #grillaFila tr td:first-child input[data-lista="nombres"] {
+        padding-left: 4px !important;
+    }
+}
