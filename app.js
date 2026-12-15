@@ -12716,6 +12716,336 @@ if (typeof window.volverAlMenuPrincipal === "function" && !window._wrapVolverAud
     };
 }
 
+// ============================================================================
+// 30. REORDENAMIENTO DE MEDICAMENTOS POR ARRASTRE (DRAG & DROP + ALT+FLECHAS)
+// ============================================================================
+window._filaArrastradaGrilla = null;
+
+window.actualizarVisibilidadHandlesArrastre = function () {
+    const esSoloLectura = window.isModoHistorico === true;
+    document.querySelectorAll("#grillaFila tr").forEach(fila => {
+        const handle = fila.querySelector(".btn-drag-fila");
+        const inpMed = fila.querySelector('input[data-lista="nombres"]');
+        if (!handle || !inpMed) return;
+
+        const tieneMed = inpMed.value.trim() !== "";
+        handle.classList.toggle("activo", tieneMed && !esSoloLectura);
+    });
+};
+
+window.limpiarIndicadoresDropGrilla = function () {
+    document.querySelectorAll("#grillaFila tr.fila-drop-arriba, #grillaFila tr.fila-drop-abajo").forEach(tr => {
+        tr.classList.remove("fila-drop-arriba", "fila-drop-abajo");
+    });
+};
+
+window.reordenarFilaGrilla = function (filaOrigen, filaDestino, insertarDespues = false) {
+    if (!filaOrigen || !filaDestino || filaOrigen === filaDestino || window.isModoHistorico) return;
+    const tbody = document.getElementById("grillaFila");
+    if (!tbody) return;
+
+    const filasAntes = Array.from(tbody.querySelectorAll("tr"));
+    const idxAntes = filasAntes.indexOf(filaOrigen);
+
+    // 1. Mover la fila completa en el DOM (incluye fármaco, posología, todos los días, checks y clases)
+    if (insertarDespues) {
+        tbody.insertBefore(filaOrigen, filaDestino.nextSibling);
+    } else {
+        tbody.insertBefore(filaOrigen, filaDestino);
+    }
+
+    const filasDespues = Array.from(tbody.querySelectorAll("tr"));
+    const idxDespues = filasDespues.indexOf(filaOrigen);
+    if (idxAntes === idxDespues) return;
+
+    // 2. Construir mapa de reindexación (oldRowId -> newRowId) y actualizar data-row
+    const mapaRowId = {};
+    filasDespues.forEach((tr, nuevoIdx) => {
+        const viejoId = String(tr.dataset.row ?? nuevoIdx);
+        const nuevoId = String(nuevoIdx);
+        mapaRowId[viejoId] = nuevoId;
+        tr.dataset.row = nuevoId;
+    });
+
+    // 3. Reasignar claves en medicamentosPendientes (Restringidos, Albúmina y Controlados CTRL|)
+    if (window.medicamentosPendientes && typeof window.medicamentosPendientes === "object") {
+        const nuevoPend = {};
+        Object.entries(window.medicamentosPendientes).forEach(([clave, val]) => {
+            if (!val || typeof val !== "object") {
+                nuevoPend[clave] = val;
+                return;
+            }
+            const copia = { ...val };
+            if (clave.startsWith("CTRL|")) {
+                const partes = clave.split("|");
+                const viejoR = partes[1];
+                const nuevoR = mapaRowId[viejoR] ?? viejoR;
+                partes[1] = nuevoR;
+                copia.rowId = nuevoR;
+                nuevoPend[partes.join("|")] = copia;
+            } else if (clave.includes("|")) {
+                const sep = clave.indexOf("|");
+                const viejoR = clave.slice(0, sep);
+                const resto = clave.slice(sep + 1);
+                const nuevoR = mapaRowId[viejoR] ?? viejoR;
+                copia.rowId = nuevoR;
+                nuevoPend[`${nuevoR}|${resto}`] = copia;
+            } else {
+                nuevoPend[clave] = copia;
+            }
+        });
+        window.medicamentosPendientes = nuevoPend;
+
+        const idCamaFallback = ((document.getElementById("servicio")?.value || "sin") + "_" + (document.getElementById("cama")?.value || "sincama")).toLowerCase().replace(/\s+/g, "_");
+        const llaveMaestra = typeof window.obtenerLlaveMaestraPaciente === "function" ? window.obtenerLlaveMaestraPaciente() : idCamaFallback;
+        const rutAct = document.getElementById("rut")?.value.trim() || idCamaFallback;
+        localStorage.setItem("pendientes_" + llaveMaestra, JSON.stringify(window.medicamentosPendientes));
+        localStorage.setItem("pendientes_" + rutAct, JSON.stringify(window.medicamentosPendientes));
+        localStorage.setItem("pendientes_" + idCamaFallback, JSON.stringify(window.medicamentosPendientes));
+    }
+
+    // 4. Reasignar autorizacionesPorFila (Albúmina)
+    if (window.autorizacionesPorFila && typeof window.autorizacionesPorFila === "object") {
+        const nuevoAut = {};
+        Object.entries(window.autorizacionesPorFila).forEach(([viejoR, val]) => {
+            const nuevoR = mapaRowId[String(viejoR)] ?? String(viejoR);
+            nuevoAut[nuevoR] = (val && typeof val === "object") ? { ...val, rowId: nuevoR } : val;
+        });
+        window.autorizacionesPorFila = nuevoAut;
+    }
+
+    // 5. Reasignar sobredosisValidadas y alertasEmitidas
+    const remapearSetPorPrefijo = (setOrig) => {
+        if (!(setOrig instanceof Set)) return;
+        const nuevos = [];
+        setOrig.forEach(firma => {
+            const sep = String(firma).indexOf("|");
+            if (sep > 0) {
+                const pref = String(firma).slice(0, sep);
+                if (Object.prototype.hasOwnProperty.call(mapaRowId, pref)) {
+                    nuevos.push(mapaRowId[pref] + String(firma).slice(sep));
+                    return;
+                }
+            }
+            nuevos.push(firma);
+        });
+        setOrig.clear();
+        nuevos.forEach(f => setOrig.add(f));
+    };
+    remapearSetPorPrefijo(window.sobredosisValidadas);
+    remapearSetPorPrefijo(window.alertasEmitidas);
+
+    // 6. Sincronizar posibles solicitudes QF pendientes en Firestore si cambió su rowId
+    const srvActual = (document.getElementById("servicio")?.value || "").trim().toLowerCase();
+    const camaActual = (document.getElementById("cama")?.value || "").trim().toLowerCase();
+    if (srvActual && camaActual && Array.isArray(window.solicitudesVisacionCache)) {
+        const idCamaDoc = `${srvActual}_${camaActual}`.replace(/\s+/g, "_");
+        window.solicitudesVisacionCache
+            .filter(s => s.idCamaDoc === idCamaDoc && s.estado === "PENDIENTE")
+            .forEach(sol => {
+                const viejoR = String(sol.rowId);
+                const nuevoR = mapaRowId[viejoR];
+                if (nuevoR && nuevoR !== viejoR) {
+                    const nuevaFirma = sol.firmaOriginal && sol.firmaOriginal.includes("|")
+                        ? `${nuevoR}|${sol.firmaOriginal.slice(sol.firmaOriginal.indexOf("|") + 1)}`
+                        : `${nuevoR}|${(sol.medicamento || "").toLowerCase()}`;
+                    updateDoc(doc(window.db, "solicitudes_qf", sol.idSolicitud), {
+                        rowId: nuevoR,
+                        firmaOriginal: nuevaFirma
+                    }).catch(() => { });
+                }
+            });
+    }
+
+    // 7. Refrescar motores visuales (Multidosis, Controlados, Albúmina) y guardar en la nube
+    if (typeof window.actualizarSaldosYSidebar === "function") window.actualizarSaldosYSidebar();
+    if (typeof window.aplicarControladosEnGrilla === "function") window.aplicarControladosEnGrilla();
+    if (typeof window.renderizarSidebarControlados === "function") window.renderizarSidebarControlados();
+    if (typeof window.aplicarProtocoloAlbuminaEnGrilla === "function") window.aplicarProtocoloAlbuminaEnGrilla(null);
+    if (typeof window.actualizarSidebarPendientes === "function") window.actualizarSidebarPendientes();
+    window.actualizarVisibilidadHandlesArrastre();
+
+    // Efecto visual breve de confirmación en la fila movida
+    filaOrigen.classList.remove("fila-recien-movida");
+    void filaOrigen.offsetWidth;
+    filaOrigen.classList.add("fila-recien-movida");
+    setTimeout(() => filaOrigen.classList.remove("fila-recien-movida"), 900);
+
+    if (typeof window.programarAutoguardado === "function") {
+        window.programarAutoguardado();
+    }
+};
+
+window.inicializarArrastreFilasGrilla = function () {
+    const tbody = document.getElementById("grillaFila");
+    if (!tbody) return;
+
+    tbody.querySelectorAll("tr").forEach(fila => {
+        const tdFarmaco = fila.children[0];
+        if (!tdFarmaco || tdFarmaco.querySelector(".btn-drag-fila")) return;
+
+        const handle = document.createElement("span");
+        handle.className = "btn-drag-fila";
+        handle.title = "Arrastra para cambiar de orden (o usa Alt/Option + ↑ / ↓)";
+        handle.innerHTML = `<span class="material-icons-round" style="font-size: 16px;">drag_indicator</span>`;
+
+        // Activar draggable solo al sujetar el tirador para no interferir con la selección de texto en los inputs
+        handle.addEventListener("mousedown", () => {
+            if (window.isModoHistorico) return;
+            const inpMed = fila.querySelector('input[data-lista="nombres"]');
+            if (!inpMed || !inpMed.value.trim()) return;
+            fila.setAttribute("draggable", "true");
+        });
+
+        handle.addEventListener("mouseup", () => {
+            fila.setAttribute("draggable", "false");
+        });
+
+        tdFarmaco.insertBefore(handle, tdFarmaco.firstChild);
+    });
+
+    if (window._listenersArrastreGrillaActivos) {
+        window.actualizarVisibilidadHandlesArrastre();
+        return;
+    }
+    window._listenersArrastreGrillaActivos = true;
+
+    tbody.addEventListener("dragstart", function (e) {
+        const fila = e.target.closest("tr");
+        if (!fila || fila.getAttribute("draggable") !== "true" || window.isModoHistorico) {
+            e.preventDefault();
+            return;
+        }
+
+        if (document.activeElement && document.activeElement.tagName === "INPUT") {
+            document.activeElement.blur();
+        }
+        const menuFlotante = document.getElementById("menu-flotante");
+        if (menuFlotante) menuFlotante.style.display = "none";
+
+        window._filaArrastradaGrilla = fila;
+        fila.classList.add("fila-arrastrando");
+
+        if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = "move";
+            try { e.dataTransfer.setData("text/plain", fila.dataset.row || ""); } catch (err) { }
+        }
+    });
+
+    tbody.addEventListener("dragover", function (e) {
+        if (!window._filaArrastradaGrilla) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+
+        // Auto-scroll suave si se arrastra cerca del borde superior o inferior de la grilla
+        const wrapper = document.getElementById("contenedor-scroll-grilla");
+        if (wrapper) {
+            const wRect = wrapper.getBoundingClientRect();
+            if (e.clientY < wRect.top + 48) wrapper.scrollTop -= 12;
+            else if (e.clientY > wRect.bottom - 48) wrapper.scrollTop += 12;
+        }
+
+        const filaObj = e.target.closest("tr");
+        window.limpiarIndicadoresDropGrilla();
+        if (!filaObj || filaObj === window._filaArrastradaGrilla) return;
+
+        const rect = filaObj.getBoundingClientRect();
+        const mitad = rect.top + rect.height / 2;
+        if (e.clientY > mitad) {
+            filaObj.classList.add("fila-drop-abajo");
+        } else {
+            filaObj.classList.add("fila-drop-arriba");
+        }
+    });
+
+    tbody.addEventListener("drop", function (e) {
+        if (!window._filaArrastradaGrilla) return;
+        e.preventDefault();
+
+        const filaOrigen = window._filaArrastradaGrilla;
+        const filaObj = e.target.closest("tr");
+        const insertarDespues = filaObj ? filaObj.classList.contains("fila-drop-abajo") : false;
+
+        window.limpiarIndicadoresDropGrilla();
+        if (filaObj && filaObj !== filaOrigen) {
+            window.reordenarFilaGrilla(filaOrigen, filaObj, insertarDespues);
+        }
+    });
+
+    tbody.addEventListener("dragend", function () {
+        if (window._filaArrastradaGrilla) {
+            window._filaArrastradaGrilla.classList.remove("fila-arrastrando");
+            window._filaArrastradaGrilla.setAttribute("draggable", "false");
+        }
+        window._filaArrastradaGrilla = null;
+        window.limpiarIndicadoresDropGrilla();
+    });
+
+    // Atajo de teclado: Alt/Option + ↑ o ↓ para subir/bajar la fila actual un puesto
+    tbody.addEventListener("keydown", function (e) {
+        if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+        if (window.isModoHistorico) return;
+
+        const filaActual = e.target.closest("tr");
+        if (!filaActual) return;
+        const inpMed = filaActual.querySelector('input[data-lista="nombres"]');
+        if (!inpMed || !inpMed.value.trim()) return;
+
+        e.preventDefault();
+        e.stopPropagation();
+
+        const inputFoco = e.target;
+        if (e.key === "ArrowUp" && filaActual.previousElementSibling) {
+            window.reordenarFilaGrilla(filaActual, filaActual.previousElementSibling, false);
+            setTimeout(() => inputFoco.focus(), 20);
+        } else if (e.key === "ArrowDown" && filaActual.nextElementSibling) {
+            window.reordenarFilaGrilla(filaActual, filaActual.nextElementSibling, true);
+            setTimeout(() => inputFoco.focus(), 20);
+        }
+    });
+
+    // Refrescar visibilidad del tirador cuando se escriben o borran fármacos
+    tbody.addEventListener("input", (e) => {
+        if (e.target.getAttribute?.("data-lista") === "nombres") {
+            window.actualizarVisibilidadHandlesArrastre();
+        }
+    });
+    tbody.addEventListener("change", () => window.actualizarVisibilidadHandlesArrastre());
+
+    window.actualizarVisibilidadHandlesArrastre();
+};
+
+// Enganches automáticos al cargar cama, limpiar o conciliar días
+if (typeof window.cargarTratamientoPacienteCama === "function" && !window._wrapDragCarga) {
+    window._wrapDragCarga = true;
+    const _origCargarDrag = window.cargarTratamientoPacienteCama;
+    window.cargarTratamientoPacienteCama = async function () {
+        await _origCargarDrag();
+        window.actualizarVisibilidadHandlesArrastre();
+    };
+}
+
+if (typeof window.limpiarFormularioPerfil === "function" && !window._wrapDragLimpiar) {
+    window._wrapDragLimpiar = true;
+    const _origLimpiarDrag = window.limpiarFormularioPerfil;
+    window.limpiarFormularioPerfil = function () {
+        _origLimpiarDrag();
+        window.actualizarVisibilidadHandlesArrastre();
+    };
+}
+
+if (typeof window.confirmarConciliacionDia === "function" && !window._wrapDragConcil) {
+    window._wrapDragConcil = true;
+    const _origConcilDrag = window.confirmarConciliacionDia;
+    window.confirmarConciliacionDia = function () {
+        _origConcilDrag();
+        window.actualizarVisibilidadHandlesArrastre();
+    };
+}
+
+setTimeout(() => {
+    window.inicializarArrastreFilasGrilla();
+}, 400);
 setTimeout(() => {
     window.actualizarBotonAuditoriaCDSSMenuInicioQF();
 }, 900);
