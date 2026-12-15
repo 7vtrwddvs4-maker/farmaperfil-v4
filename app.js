@@ -3,6 +3,7 @@
 // ============================================================================
 import { doc, getDoc, setDoc, deleteDoc, updateDoc, collection, getDocs, onSnapshot } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 
+
 // ============================================================================
 // 1. VARIABLES GLOBALES Y DICCIONARIOS CLÍNICOS
 // ============================================================================
