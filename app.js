@@ -1806,7 +1806,8 @@ window.calcularDosisFila = function (medTexto, viaTexto, dosisTexto, posoTexto, 
         else {
             // COMPRIMIDOS ORALES (se pueden fraccionar)
             if (concentracionMasa > 0) {
-                if (medTexto.includes("hidralazina")) {
+                const medSinTilde = window.quitarTildes(medTexto);
+                if (medSinTilde.includes("hidralazina") || medSinTilde.includes("bupropion")) {
                     if (factor > 0) {
                         const compNecesarios = (dosisNormalizada / concentracionMasa) * factor * factorDias;
                         resultado = Math.max(1, Math.ceil((compNecesarios - 1e-9) / 30)) * 30;
@@ -1859,6 +1860,7 @@ window.actualizarSaldosYSidebar = function () {
 
     const diccMultidosis = [
         { clave: "hidralazina", capacidad: 30, unidad: "comp.", esCajaComprimidos: true, mgPorUnidad: 50 },
+        { clave: "bupropion", capacidad: 30, unidad: "comp.", esCajaComprimidos: true, mgPorUnidad: 150 },
         { clave: "heparina", capacidad: 25000, unidad: "UI" },
         { clave: "salbutamol", capacidad: 200, unidad: "puffs" },
         { clave: "ipratropio", capacidad: 200, unidad: "puffs" },
@@ -1892,12 +1894,12 @@ window.actualizarSaldosYSidebar = function () {
         const posoTexto = inputs[3].value.trim().toLowerCase();
         if (!medNombre || !dosisTexto || !posoTexto) return;
 
-        const multiData = diccMultidosis.find(m => medNombre.includes(m.clave));
+        let medLimpio = window.quitarTildes(medNombre);
+        const multiData = diccMultidosis.find(m => medLimpio.includes(window.quitarTildes(m.clave)));
         const esNutricion = diccNutriciones.some(n => medNombre.includes(n));
         const esSuero = diccSueros.some(s => medNombre.includes(s));
 
         let liqData = null; let liqName = "";
-        let medLimpio = window.quitarTildes(medNombre);
         for (let key in DB_LIQUIDOS) {
             if (medLimpio.includes(window.quitarTildes(key.toLowerCase()))) {
                 liqData = DB_LIQUIDOS[key]; liqName = key; break;
@@ -1905,19 +1907,24 @@ window.actualizarSaldosYSidebar = function () {
         }
 
         if (multiData) {
-            // Si el inhalador pertenece a PROTOCOLOS_RESTRINGIDOS (ej. Dr. Stock) y aún no está ACEPTADO, no estampar unidades
+            // Si pertenece a PROTOCOLOS_RESTRINGIDOS (ej. Dr. Stock o Psiquiatría) y aún no está ACEPTADO, no estampar unidades
             const rowIdFila = fila.dataset.row;
-            const keyRestr = Object.keys(PROTOCOLOS_RESTRINGIDOS).find(k => medNombre.includes(k));
+            const keyRestr = Object.keys(PROTOCOLOS_RESTRINGIDOS).find(k => medLimpio.includes(window.quitarTildes(k)));
             if (keyRestr) {
-                const estadoRestr = window.medicamentosPendientes[`${rowIdFila}|${medNombre}`]?.estado;
-                if (estadoRestr !== "ACEPTADO") {
-                    for (let d = colActiva; d < limiteColumnas; d++) {
-                        if (inputs[5 + d] && inputs[5 + d].dataset.manual !== "true") {
-                            inputs[5 + d].value = "";
-                            window.syncCheckUI(inputs[5 + d]);
+                const protRestr = PROTOCOLOS_RESTRINGIDOS[keyRestr];
+                const srvActual = (document.getElementById("servicio")?.value || "").toLowerCase();
+                const liberadoEnUCE = protRestr.especialidad.includes("Psiquiatría") && srvActual === "uce";
+                if (!liberadoEnUCE) {
+                    const estadoRestr = window.medicamentosPendientes[`${rowIdFila}|${medNombre}`]?.estado;
+                    if (estadoRestr !== "ACEPTADO") {
+                        for (let d = colActiva; d < limiteColumnas; d++) {
+                            if (inputs[5 + d] && inputs[5 + d].dataset.manual !== "true") {
+                                inputs[5 + d].value = "";
+                                window.syncCheckUI(inputs[5 + d]);
+                            }
                         }
+                        return;
                     }
-                    return;
                 }
             }
 
@@ -2268,7 +2275,7 @@ window.abrirModalConciliacionDia = function (colIndex, fechaFormateada) {
     const esUciUti = servicioActual === "uci" || servicioActual === "uti";
 
     const diccEspeciales = [
-        "hidralazina", "heparina", "salbutamol", "ipratropio", "brexotide", "budesonida", "fluticasona",
+        "hidralazina", "bupropion", "heparina", "salbutamol", "ipratropio", "brexotide", "budesonida", "fluticasona",
         "formoterol", "tiotropio", "olodaterol", "nph", "glargina", "cristalina",
         "diben", "fresubin", "survimed", "jevity", "osmolite", "smofkabiven", "smoflipid",
         "glucerna", "sodio cloruro", "nacl", "glucosa", "glucosalino", "ringer",
@@ -2307,7 +2314,7 @@ window.abrirModalConciliacionDia = function (colIndex, fechaFormateada) {
             viaTexto.toLowerCase() === "top";
 
         const isJarabe = Object.keys(DB_LIQUIDOS).some(k => medLimpio.includes(window.quitarTildes(k.toLowerCase())));
-        const esEspecial = diccEspeciales.some(m => nombreMed.includes(m)) || isJarabe;
+        const esEspecial = diccEspeciales.some(m => medLimpio.includes(window.quitarTildes(m))) || isJarabe;
 
         // 1. Verificar Albúmina según nuevo protocolo transversal (Dosis Máxima vs Días, lo que se cumpla primero)
         const esAlbumina = nombreMed.includes("albumina") || nombreMed.includes("albúmina");
@@ -2362,14 +2369,16 @@ window.abrirModalConciliacionDia = function (colIndex, fechaFormateada) {
                     sugerenciaHoy = calculoBase || "T";
                     iniciarOmitido = true;
                     notaClinica = "Sin indicación ayer (S/I)";
-                } else if (nombreMed.includes("hidralazina")) {
-                    const saldoHidra = window.nuevosSaldosParaManana?.["hidralazina"] ?? 0;
-                    const mgComp = window.extraerSoloMasa(nombreMed) || 50;
+                } else if (medLimpio.includes("hidralazina") || medLimpio.includes("bupropion")) {
+                    const claveCaja30 = medLimpio.includes("bupropion") ? "bupropion" : "hidralazina";
+                    const mgDefault = claveCaja30 === "bupropion" ? 150 : 50;
+                    const saldoCaja = window.nuevosSaldosParaManana?.[claveCaja30] ?? 0;
+                    const mgComp = window.extraerSoloMasa(nombreMed) || mgDefault;
                     const dNum = window.extraerSoloNumero(dosisTexto);
                     const fNum = window.obtenerFactorFrecuenciaFront(posoTexto);
-                    const consumoHidra = (mgComp > 0 ? (dNum / mgComp) : dNum) * fNum * diasADespachar;
-                    sugerenciaHoy = (saldoHidra >= consumoHidra && consumoHidra > 0) ? "T" : (calculoBase || "30");
-                    notaClinica = `Caja 30 comp. (Saldo: ${Math.round(saldoHidra * 100) / 100} comp.)`;
+                    const consumoCaja = (mgComp > 0 ? (dNum / mgComp) : dNum) * fNum * diasADespachar;
+                    sugerenciaHoy = (saldoCaja >= consumoCaja && consumoCaja > 0) ? "T" : (calculoBase || "30");
+                    notaClinica = `Caja 30 comp. (Saldo: ${Math.round(saldoCaja * 100) / 100} comp.)`;
                 } else {
                     sugerenciaHoy = valorAyer !== "" ? valorAyer : (calculoBase || "T");
                     notaClinica = "Multidosis / Control de saldo";
@@ -9234,7 +9243,7 @@ window.analizarConsejoPotenciaCopiloto = function (nombreMedRaw) {
     const esLiquido = (typeof DB_LIQUIDOS !== "undefined" && Object.keys(DB_LIQUIDOS).some(k => medNorm.includes(window.quitarTildes(k.toLowerCase())))) ||
         medNorm.includes("jarabe") || medNorm.includes("suspension") || medNorm.includes("gotas");
     const esAlbumina = medNorm.includes("albumina");
-    const esHidralazina = medNorm.includes("hidralazina");
+    const esCaja30Comp = medNorm.includes("hidralazina") || medNorm.includes("bupropion");
 
     if (esEnema || esPomada) {
         return `Elegiste <b>${medOrig}</b>. Para esta presentación selecciona únicamente <b>Aplicar</b> en la casilla <b>Dosis</b> y luego elige la frecuencia en Posología (ej: <b>Carga</b> o <b>c/24h</b>).`;
@@ -9252,8 +9261,9 @@ window.analizarConsejoPotenciaCopiloto = function (nombreMedRaw) {
         return `Elegiste <b>${medOrig}</b>. Ingresa la dosis en <b>g</b> (ej: <b>10 g</b> o <b>20 g</b>) y su posología. Como tiene protocolo institucional, se abrirá el asistente para seleccionar diagnóstico y confirmar la <b>Receta SIDRA</b>.`;
     }
 
-    if (esHidralazina) {
-        return `Elegiste <b>${medOrig}</b> (potencia en <b>mg</b>). Escribe la dosis en <b>mg</b> (ej: <b>50 mg</b>). Recuerda que Farmacia la entrega por caja de <b>30 comprimidos</b>: marcará <b>30</b> hoy y llevará el saldo en el panel derecho.`;
+    if (esCaja30Comp) {
+        const ejemploMg = medNorm.includes("bupropion") ? "150 mg" : "50 mg";
+        return `Elegiste <b>${medOrig}</b> (potencia en <b>mg</b>). Escribe la dosis en <b>mg</b> (ej: <b>${ejemploMg}</b>). Recuerda que Farmacia la entrega por caja de <b>30 comprimidos</b>: marcará <b>30</b> hoy y llevará el saldo en el panel derecho.`;
     }
 
     // Evaluar unidad principal fuera de paréntesis (ej. "Paracetamol 1 g (10 mg/100 mL)" -> "g")
