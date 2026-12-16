@@ -2823,10 +2823,23 @@ window.evaluarCDSSLocal = function (fila, medTexto, posoTexto, totalDiarioUnidad
                     celdaResultado.style.color = "var(--accent-green)";
                     return;
                 }
+
+                const matchUnidadDosis = dosisLow.match(/(mcg|µg|ug|mg|g|ui|u|ml|cc|meq)\b/i);
+                const matchUnidadMax = String(dataCDSS.dosisMaxima || "").toLowerCase().match(/(mcg|µg|ug|mg|g|ui|u|ml|cc|meq)\b/i);
+                const medSinPar = medLow.replace(/\([^)]*\)/g, " ");
+                const matchUnidadMed = medSinPar.match(/\d+(?:[.,]\d+)?\s*(mcg|µg|ug|mg|g|ui|u|meq)\b/i);
+                let unidadMostrar = (matchUnidadDosis?.[1] || matchUnidadMax?.[1] || matchUnidadMed?.[1] || "mg").toLowerCase();
+                if (unidadMostrar === "ui" || unidadMostrar === "u") unidadMostrar = "UI";
+
+                const maxDosisFmt = Math.round(maxDosisNum * 100) / 100;
+                const dosisDiariaFmt = Math.round(mgDiarios * 100) / 100;
+                const textoBaseAlerta = (dataCDSS.alertaSobredosis || "La dosis prescrita supera la dosis máxima diaria recomendada.").trim();
+                const mensajeCompleto = `${textoBaseAlerta} (Límite máximo: ${maxDosisFmt} ${unidadMostrar}/día / Prescrita: ${dosisDiariaFmt} ${unidadMostrar}/día)`;
+
                 celdaResultado.classList.add("alerta-sobredosis");
                 celdaResultado.value = "⚠️ SOBREDOSIS";
                 if (contenedorAlerta) {
-                    contenedorAlerta.innerHTML = "⚠️ ALERTA: " + dataCDSS.alertaSobredosis;
+                    contenedorAlerta.innerHTML = "⚠️ ALERTA: " + mensajeCompleto;
                     contenedorAlerta.style.background = "#ff5252";
                     contenedorAlerta.style.display = "block";
                 }
@@ -2835,7 +2848,7 @@ window.evaluarCDSSLocal = function (fila, medTexto, posoTexto, totalDiarioUnidad
                     window.alertasEmitidas.add(firmaSD);
                     window.tipoAlertaActual = "SOBREDOSIS";
                     window.filaAlertaActiva = rowId;
-                    window.mostrarModalAlerta(medTexto, dataCDSS.alertaSobredosis);
+                    window.mostrarModalAlerta(medTexto, mensajeCompleto);
                 }
                 return;
             } else {
