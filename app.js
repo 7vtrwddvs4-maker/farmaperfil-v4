@@ -1216,10 +1216,13 @@ window.generarOpcionesDosisInteligentes = function (nombreMed, viaActual, opcion
     const esHeparina = medLow.includes("heparina");
     const esInsulina = ["nph", "glargina", "cristalina", "insulina"].some(s => medLow.includes(s));
     const esEnema = medLow.includes("fleet") || medLow.includes("enema");
+    const esDFC = /\bdfc\s*[12]?\b/i.test(medLow) || medLow.includes("dosis fija combinada");
     const esPomada = ["nistatina 10", "mometasona", "clotrimazol", "mupirocina", "hidrocortisona 1%", "crema", "pomada", "unguento"].some(s => medLow.includes(s)) || (viaActual && viaActual.toLowerCase() === "top");
 
     if (esEnema) {
         return ["Aplicar"];
+    } else if (esDFC) {
+        return ["1 comp", "2 comp", "3 comp", "4 comp", "5 comp"];
     } else if (esGotaOral) {
         opciones = ["5 gotas", "10 gotas", "15 gotas", "20 gotas", "25 gotas", "30 gotas", "40 gotas"];
     } else if (esPomada) {
@@ -1727,10 +1730,10 @@ window.calcularDosisFila = function (medTexto, viaTexto, dosisTexto, posoTexto, 
             }
         }
     }
-    else if (dosisTexto.includes("sobre")) {
+    else if (dosisTexto.includes("sobre") || /\bcomp(rimidos?)?\.?\b/i.test(dosisTexto)) {
         let factorCalculo = factor < 1 ? 1 : factor;
         let tomasEnPeriodo = Math.ceil(factorCalculo * factorDias);
-        resultado = Math.ceil(dosis * tomasEnPeriodo);
+        resultado = Math.ceil((dosis * tomasEnPeriodo) - 1e-9);
     }
     else if (medTexto.includes("fleet") || medTexto.includes("enema")) {
         let factorCalculo = factor < 1 ? 1 : factor;
@@ -2824,12 +2827,13 @@ window.evaluarCDSSLocal = function (fila, medTexto, posoTexto, totalDiarioUnidad
                     return;
                 }
 
-                const matchUnidadDosis = dosisLow.match(/(mcg|µg|ug|mg|g|ui|u|ml|cc|meq)\b/i);
-                const matchUnidadMax = String(dataCDSS.dosisMaxima || "").toLowerCase().match(/(mcg|µg|ug|mg|g|ui|u|ml|cc|meq)\b/i);
+                const matchUnidadDosis = dosisLow.match(/(comp(?:rimidos?)?\.?|mcg|µg|ug|mg|g|ui|u|ml|cc|meq)\b/i);
+                const matchUnidadMax = String(dataCDSS.dosisMaxima || "").toLowerCase().match(/(comp(?:rimidos?)?\.?|mcg|µg|ug|mg|g|ui|u|ml|cc|meq)\b/i);
                 const medSinPar = medLow.replace(/\([^)]*\)/g, " ");
                 const matchUnidadMed = medSinPar.match(/\d+(?:[.,]\d+)?\s*(mcg|µg|ug|mg|g|ui|u|meq)\b/i);
                 let unidadMostrar = (matchUnidadDosis?.[1] || matchUnidadMax?.[1] || matchUnidadMed?.[1] || "mg").toLowerCase();
                 if (unidadMostrar === "ui" || unidadMostrar === "u") unidadMostrar = "UI";
+                else if (unidadMostrar.startsWith("comp")) unidadMostrar = "comp.";
 
                 const maxDosisFmt = Math.round(maxDosisNum * 100) / 100;
                 const dosisDiariaFmt = Math.round(mgDiarios * 100) / 100;
@@ -3538,7 +3542,14 @@ document.getElementById("grillaFila").addEventListener("change", function (e) {
                     let esSobre = ["saccharomyces", "rehsal", "polietilenglicol", "banatrol"].some(s => nombreMed.includes(s));
                     const esOftalmico = ["cloramfenicol", "lagrima", "lágrima", "pilocarpina", "proparacaina", "proparacaína", "dorzolamida", "latanoprost", "tobramicina"].some(s => nombreMed.includes(s));
                     const esGotaOral = ["ferroso sulfato 125", "sulfato ferroso 125", "zinc", "tramadol", "vitamina acd", "acd", "biogaia", "risperidona 1 mg/ml"].some(s => nombreMed.includes(s));
+                    const esDFC = /\bdfc\s*[12]?\b/i.test(nombreMed) || nombreMed.includes("dosis fija combinada");
                     const esPomada = ["nistatina 10", "mometasona", "clotrimazol", "mupirocina", "hidrocortisona 1%", "crema", "pomada", "unguento", "fleet", "enema"].some(s => nombreMed.includes(s)) || inputs[1].value.toLowerCase() === "top";
+
+                    if (inhaladores.some(inh => nombreMed.includes(inh))) unidadDeducida = "puff";
+                    else if (esDFC) unidadDeducida = "comp";
+                    else if (esPomada) { valorLimpio = "Aplicar"; unidadDeducida = ""; }
+                    else if (esOftalmico || esGotaOral) unidadDeducida = parseFloat(valorLimpio) > 1 ? "gotas" : "gota";
+                    else if (esSobre) unidadDeducida = parseFloat(valorLimpio) > 1 ? "sobres" : "sobre";
 
                     if (inhaladores.some(inh => nombreMed.includes(inh))) unidadDeducida = "puff";
                     else if (esPomada) { valorLimpio = "Aplicar"; unidadDeducida = ""; }
