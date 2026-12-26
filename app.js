@@ -13073,3 +13073,527 @@ setTimeout(() => {
 setTimeout(() => {
     window.actualizarBotonAuditoriaCDSSMenuInicioQF();
 }, 900);
+
+// ============================================================================
+// 31. GESTOR INTEGRADO DE MATRIZ DE INTERACCIONES CDSS (PESTAÑA EN GESTOR ARSENAL)
+// ============================================================================
+window.interaccionEnEdicionFirma = null;
+
+window._escHtmlIntCDSS = function (str) {
+    return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+};
+
+window.generarFirmaParInteraccion = function (medA, medB) {
+    const a = window.quitarTildes((medA || "").trim().toUpperCase()).replace(/\s+/g, " ");
+    const b = window.quitarTildes((medB || "").trim().toUpperCase()).replace(/\s+/g, " ");
+    return [a, b].sort().join("|");
+};
+
+// Mejorar el escáner de interacciones para que sea tolerante a tildes (ej: VALPROICO / ÁCIDO VALPROICO)
+window.escanearInteraccionesGlobales = function () {
+    if (!window.datosGlobales || !Array.isArray(window.datosGlobales.matrizInteracciones)) return;
+    const filas = document.querySelectorAll("#grillaFila tr");
+    const medsEnGrilla = [];
+
+    filas.forEach(fila => {
+        const inputNombre = fila.querySelector('input[data-lista="nombres"]');
+        const nombreMed = (inputNombre?.value || "").trim().toUpperCase();
+        if (nombreMed) {
+            medsEnGrilla.push({
+                nombreCompleto: nombreMed,
+                nombreNorm: window.quitarTildes(nombreMed),
+                rowId: fila.dataset.row,
+                celdaAlerta: fila.querySelectorAll("input")[4]
+            });
+        }
+    });
+
+    if (medsEnGrilla.length < 2) return;
+    const matriz = window.datosGlobales.matrizInteracciones;
+    let modalAbierto = false;
+
+    for (let i = 0; i < medsEnGrilla.length; i++) {
+        for (let j = i + 1; j < medsEnGrilla.length; j++) {
+            const m1 = medsEnGrilla[i];
+            const m2 = medsEnGrilla[j];
+            const firmaCruce = [m1.nombreCompleto, m2.nombreCompleto].sort().join("|");
+            if (window.interaccionesValidadas.has(firmaCruce)) continue;
+
+            const alerta = matriz.find(int => {
+                const a = window.quitarTildes((int.medA || "").trim().toUpperCase());
+                const b = window.quitarTildes((int.medB || "").trim().toUpperCase());
+                if (!a || !b) return false;
+                return (m1.nombreNorm.includes(a) && m2.nombreNorm.includes(b)) ||
+                       (m1.nombreNorm.includes(b) && m2.nombreNorm.includes(a));
+            });
+
+            if (alerta) {
+                m1.celdaAlerta.classList.add("alerta-interaccion");
+                if (!m1.celdaAlerta.value.includes("CRUCE")) m1.celdaAlerta.value = "⚠️ CRUCE";
+                if (m1.celdaAlerta.nextElementSibling) {
+                    m1.celdaAlerta.nextElementSibling.innerHTML = `<b>CRUCE:</b> ${alerta.medA} + ${alerta.medB}`;
+                    m1.celdaAlerta.nextElementSibling.style.background = "#ff9800";
+                }
+
+                m2.celdaAlerta.classList.add("alerta-interaccion");
+                if (!m2.celdaAlerta.value.includes("CRUCE")) m2.celdaAlerta.value = "⚠️ CRUCE";
+                if (m2.celdaAlerta.nextElementSibling) {
+                    m2.celdaAlerta.nextElementSibling.innerHTML = `<b>CRUCE:</b> ${alerta.medA} + ${alerta.medB}`;
+                    m2.celdaAlerta.nextElementSibling.style.background = "#ff9800";
+                }
+
+                if (!window.isCargandoPerfil && !modalAbierto && !window.alertasEmitidas.has(firmaCruce) && !document.getElementById("modal-overlay").classList.contains("show")) {
+                    window.alertasEmitidas.add(firmaCruce);
+                    window.tipoAlertaActual = "INTERACCION";
+                    window.datosInteraccionActiva = { m1, m2, alerta };
+                    window.mostrarModalInteraccion(alerta);
+                    modalAbierto = true;
+                }
+            }
+        }
+    }
+};
+
+window.poblarDatalistPrincipiosActivos = function () {
+    const dl = document.getElementById("int-lista-principios");
+    if (!dl) return;
+
+    const fuentes = [
+        ...(window.datosGlobales?.nombres || []),
+        ...((window.datosGlobales?.catalogo || []).map(f => f.medicamento || ""))
+    ];
+
+    const setPrincipios = new Set();
+    fuentes.forEach(nombre => {
+        const limpio = String(nombre || "").trim();
+        if (!limpio) return;
+        // Extrae el principio activo base antes de la primera concentración numérica
+        const base = limpio.replace(/\s+\d.*$/, "").replace(/[\(\/\-]+$/, "").trim();
+        if (base.length >= 3) {
+            setPrincipios.add(base.toUpperCase());
+        }
+    });
+
+    const ordenados = Array.from(setPrincipios).sort((a, b) => a.localeCompare(b, "es"));
+    dl.innerHTML = ordenados.map(p => `<option value="${window._escHtmlIntCDSS(p)}">`).join("");
+};
+
+window.inyectarPestanaInteraccionesEnGestor = function () {
+    const modal = document.getElementById("modal-catalogo-medicamentos");
+    if (!modal || document.getElementById("cat-tabs-bar")) return;
+
+    const container = modal.querySelector(".modal-container");
+    const header = container?.querySelector(".modal-header");
+    const actions = container?.querySelector(".modal-actions");
+    if (!container || !header || !actions) return;
+
+    // Actualizar título del encabezado del modal para reflejar ambas funciones
+    const tituloDiv = header.querySelector("div > div > div:first-child");
+    const subtituloDiv = header.querySelector("div > div > div:nth-child(2)");
+    if (tituloDiv) tituloDiv.textContent = "GESTOR DE ARSENAL E INTERACCIONES CDSS";
+    if (subtituloDiv) subtituloDiv.innerHTML = "Administra <b>catalogo_cdss</b>, <b>listas_desplegables</b> y <b>matriz_interacciones</b> en Firebase.";
+
+    // Envolver contenido actual de medicamentos dentro de #cat-panel-medicamentos
+    const panelMeds = document.createElement("div");
+    panelMeds.id = "cat-panel-medicamentos";
+    panelMeds.style.cssText = "display: flex; flex-direction: column; flex: 1; min-height: 0;";
+
+    let nodo = header.nextElementSibling;
+    while (nodo && nodo !== actions) {
+        const siguiente = nodo.nextElementSibling;
+        panelMeds.appendChild(nodo);
+        nodo = siguiente;
+    }
+
+    // Barra de pestañas
+    const tabsBar = document.createElement("div");
+    tabsBar.id = "cat-tabs-bar";
+    tabsBar.className = "cat-tabs-bar";
+    tabsBar.innerHTML = `
+        <button type="button" id="cat-tab-btn-meds" class="cat-tab-btn active" onclick="window.cambiarTabGestorArsenal('meds')">
+            <span class="material-icons-round" style="font-size: 17px;">medication</span>
+            <span>ARSENAL DE MEDICAMENTOS</span>
+        </button>
+        <button type="button" id="cat-tab-btn-int" class="cat-tab-btn" onclick="window.cambiarTabGestorArsenal('int')">
+            <span class="material-icons-round" style="font-size: 17px;">compare_arrows</span>
+            <span>MATRIZ DE INTERACCIONES</span>
+            <span id="cat-badge-interacciones" class="cat-tab-badge">0</span>
+        </button>
+    `;
+
+    // Panel de Interacciones CDSS
+    const panelInt = document.createElement("div");
+    panelInt.id = "cat-panel-interacciones";
+    panelInt.style.cssText = "display: none; flex-direction: column; flex: 1; min-height: 0;";
+    panelInt.innerHTML = `
+        <div class="cat-form-box" style="background: rgba(0,0,0,0.18); border: 1px solid var(--glass-border); border-radius: 12px; padding: 14px; margin-top: 10px; display: flex; flex-direction: column; gap: 10px;">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+                <span id="int-titulo-modo" style="font-size: 11px; font-weight: 900; color: #ff9800; text-transform: uppercase; letter-spacing: 0.5px;">
+                    ➕ NUEVA INTERACCIÓN FARMACOLÓGICA
+                </span>
+                <button type="button" id="int-btn-cancelar-edicion" onclick="window.limpiarFormularioInteraccion()" style="display: none; background: rgba(255,152,0,0.15); color: #ff9800; border: 1px solid #ff9800; border-radius: 6px; padding: 3px 8px; font-size: 10.5px; font-weight: 800; cursor: pointer;">
+                    Cancelar edición
+                </button>
+            </div>
+
+            <div style="display: grid; grid-template-columns: 1.2fr 1.2fr 0.85fr; gap: 10px;">
+                <div>
+                    <label class="cat-lbl" style="font-size: 10.5px; font-weight: 800; color: var(--accent-blue); text-transform: uppercase; display: block; margin-bottom: 4px;">
+                        Fármaco A (Principio Activo) *
+                    </label>
+                    <input type="text" id="int-med-a" list="int-lista-principios" class="login-input" placeholder="Ej: VALPROICO" autocomplete="off" style="margin: 0; padding: 8px 10px; font-size: 13px; text-align: left; text-transform: uppercase;" oninput="window.verificarDuplicadoInteraccionEnVivo()">
+                </div>
+                <div>
+                    <label class="cat-lbl" style="font-size: 10.5px; font-weight: 800; color: var(--accent-blue); text-transform: uppercase; display: block; margin-bottom: 4px;">
+                        Fármaco B (Principio Activo) *
+                    </label>
+                    <input type="text" id="int-med-b" list="int-lista-principios" class="login-input" placeholder="Ej: MEROPENEM" autocomplete="off" style="margin: 0; padding: 8px 10px; font-size: 13px; text-align: left; text-transform: uppercase;" oninput="window.verificarDuplicadoInteraccionEnVivo()">
+                </div>
+                <div>
+                    <label class="cat-lbl" style="font-size: 10.5px; font-weight: 800; color: #ff9800; text-transform: uppercase; display: block; margin-bottom: 4px;">
+                        Severidad *
+                    </label>
+                    <select id="int-nivel" class="login-input" style="margin: 0; padding: 8px 10px; font-size: 12.5px; font-weight: 800; cursor: pointer;">
+                        <option value="CRÍTICA">CRÍTICA</option>
+                        <option value="ALTA">ALTA</option>
+                        <option value="MODERADA">MODERADA</option>
+                    </select>
+                </div>
+            </div>
+            <datalist id="int-lista-principios"></datalist>
+
+            <div style="font-size: 10.5px; color: var(--text-muted); margin-top: -4px;">
+                💡 Usa el principio activo sin dosis (ej. <b>VALPROICO</b> + <b>MEROPENEM</b>) para detectar todas las presentaciones (comprimidos, jarabes, frascos).
+            </div>
+
+            <div id="int-aviso-duplicado" style="display: none; font-size: 11.5px; font-weight: 800; color: #ff9800; background: rgba(255,152,0,0.12); border: 1px solid rgba(255,152,0,0.4); padding: 6px 10px; border-radius: 8px;"></div>
+
+            <div>
+                <label class="cat-lbl" style="font-size: 10.5px; font-weight: 800; color: var(--accent-blue); text-transform: uppercase; display: block; margin-bottom: 4px;">
+                    Consecuencia Clínica y Conducta Recomendada *
+                </label>
+                <textarea id="int-mensaje" class="login-input" rows="2" placeholder="Ej: Meropenem reduce drásticamente (60-100%) los niveles plasmáticos de ácido valproico en 24-48 h, con alto riesgo de crisis convulsivas..." style="margin: 0; padding: 8px 10px; font-size: 12.5px; text-align: left; resize: vertical; font-family: inherit;"></textarea>
+            </div>
+
+            <button type="button" id="int-btn-guardar" onclick="window.guardarInteraccionEnMatriz()" style="width: 100%; padding: 10px; border-radius: 10px; border: none; background: linear-gradient(135deg, #ff9800, #f57c00); color: #000; font-weight: 900; font-size: 13px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px;">
+                <span class="material-icons-round" style="font-size: 18px;">cloud_upload</span>
+                GUARDAR INTERACCIÓN EN FIREBASE
+            </button>
+        </div>
+
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 10px;">
+            <input type="text" id="int-buscar-existente" class="login-input" placeholder="🔍 Buscar interacciones por fármaco, nivel o mensaje..." oninput="window.renderizarListaInteraccionesModal()" style="margin: 0; padding: 7px 12px; font-size: 12.5px; text-align: left; flex: 1;">
+            <span id="int-contador-total" style="font-size: 11px; font-weight: 800; color: var(--text-muted); white-space: nowrap;"></span>
+        </div>
+
+        <div id="int-lista-existentes" style="flex: 1; overflow-y: auto; max-height: 225px; margin-top: 8px; display: flex; flex-direction: column; gap: 6px; padding-right: 4px;"></div>
+    `;
+
+    container.insertBefore(tabsBar, actions);
+    container.insertBefore(panelMeds, actions);
+    container.insertBefore(panelInt, actions);
+};
+
+window.cambiarTabGestorArsenal = function (tab) {
+    const panelMeds = document.getElementById("cat-panel-medicamentos");
+    const panelInt = document.getElementById("cat-panel-interacciones");
+    const btnMeds = document.getElementById("cat-tab-btn-meds");
+    const btnInt = document.getElementById("cat-tab-btn-int");
+    if (!panelMeds || !panelInt) return;
+
+    const esInt = tab === "int";
+    panelMeds.style.display = esInt ? "none" : "flex";
+    panelInt.style.display = esInt ? "flex" : "none";
+    if (btnMeds) btnMeds.classList.toggle("active", !esInt);
+    if (btnInt) btnInt.classList.toggle("active", esInt);
+
+    if (esInt) {
+        window.poblarDatalistPrincipiosActivos();
+        window.renderizarListaInteraccionesModal();
+        setTimeout(() => document.getElementById("int-med-a")?.focus(), 40);
+    } else {
+        setTimeout(() => document.getElementById("cat-med-nombre")?.focus(), 40);
+    }
+};
+
+window.limpiarFormularioInteraccion = function () {
+    window.interaccionEnEdicionFirma = null;
+    const inpA = document.getElementById("int-med-a");
+    const inpB = document.getElementById("int-med-b");
+    const selNiv = document.getElementById("int-nivel");
+    const inpMsg = document.getElementById("int-mensaje");
+
+    if (inpA) inpA.value = "";
+    if (inpB) inpB.value = "";
+    if (selNiv) selNiv.value = "CRÍTICA";
+    if (inpMsg) inpMsg.value = "";
+
+    const titulo = document.getElementById("int-titulo-modo");
+    const btnCancel = document.getElementById("int-btn-cancelar-edicion");
+    const btnGuardar = document.getElementById("int-btn-guardar");
+    const avisoDup = document.getElementById("int-aviso-duplicado");
+
+    if (titulo) {
+        titulo.textContent = "➕ NUEVA INTERACCIÓN FARMACOLÓGICA";
+        titulo.style.color = "#ff9800";
+    }
+    if (btnCancel) btnCancel.style.display = "none";
+    if (btnGuardar) btnGuardar.innerHTML = `<span class="material-icons-round" style="font-size: 18px;">cloud_upload</span> GUARDAR INTERACCIÓN EN FIREBASE`;
+    if (avisoDup) avisoDup.style.display = "none";
+};
+
+window.verificarDuplicadoInteraccionEnVivo = function () {
+    const a = (document.getElementById("int-med-a")?.value || "").trim();
+    const b = (document.getElementById("int-med-b")?.value || "").trim();
+    const aviso = document.getElementById("int-aviso-duplicado");
+    if (!aviso) return;
+
+    if (!a || !b) {
+        aviso.style.display = "none";
+        return;
+    }
+
+    const aNorm = window.quitarTildes(a.toUpperCase());
+    const bNorm = window.quitarTildes(b.toUpperCase());
+    if (aNorm === bNorm) {
+        aviso.style.display = "block";
+        aviso.innerHTML = `⚠️ Fármaco A y Fármaco B deben ser medicamentos distintos.`;
+        return;
+    }
+
+    const firmaNueva = window.generarFirmaParInteraccion(a, b);
+    const existente = (window.datosGlobales?.matrizInteracciones || []).find(item => {
+        const f = window.generarFirmaParInteraccion(item.medA, item.medB);
+        return f === firmaNueva && f !== window.interaccionEnEdicionFirma;
+    });
+
+    if (existente) {
+        aviso.style.display = "block";
+        aviso.innerHTML = `⚠️ Ya existe esta interacción registrada: <b>${window._escHtmlIntCDSS(existente.medA)} + ${window._escHtmlIntCDSS(existente.medB)}</b> (${window._escHtmlIntCDSS(existente.nivel || "CRÍTICA")}). Búscala abajo si deseas editarla.`;
+    } else {
+        aviso.style.display = "none";
+    }
+};
+
+window.cargarInteraccionParaEditar = function (firmaCodificada) {
+    const firmaBuscada = decodeURIComponent(firmaCodificada || "");
+    const item = (window.datosGlobales?.matrizInteracciones || []).find(
+        x => window.generarFirmaParInteraccion(x.medA, x.medB) === firmaBuscada
+    );
+    if (!item) return;
+
+    window.interaccionEnEdicionFirma = firmaBuscada;
+    document.getElementById("int-med-a").value = item.medA || "";
+    document.getElementById("int-med-b").value = item.medB || "";
+    document.getElementById("int-nivel").value = (item.nivel || "CRÍTICA").toUpperCase();
+    document.getElementById("int-mensaje").value = item.mensaje || "";
+
+    const titulo = document.getElementById("int-titulo-modo");
+    const btnCancel = document.getElementById("int-btn-cancelar-edicion");
+    const btnGuardar = document.getElementById("int-btn-guardar");
+
+    if (titulo) {
+        titulo.textContent = `✏️ EDITANDO: ${String(item.medA || "").toUpperCase()} + ${String(item.medB || "").toUpperCase()}`;
+        titulo.style.color = "var(--accent-blue)";
+    }
+    if (btnCancel) btnCancel.style.display = "inline-block";
+    if (btnGuardar) btnGuardar.innerHTML = `<span class="material-icons-round" style="font-size: 18px;">save</span> ACTUALIZAR INTERACCIÓN EN FIREBASE`;
+    document.getElementById("int-aviso-duplicado").style.display = "none";
+    document.getElementById("int-med-a").focus();
+};
+
+window.renderizarListaInteraccionesModal = function () {
+    const cont = document.getElementById("int-lista-existentes");
+    const contador = document.getElementById("int-contador-total");
+    const badgeTab = document.getElementById("cat-badge-interacciones");
+    const matriz = Array.isArray(window.datosGlobales?.matrizInteracciones) ? window.datosGlobales.matrizInteracciones : [];
+
+    if (badgeTab) badgeTab.textContent = matriz.length;
+    if (!cont) return;
+
+    const filtro = window.quitarTildes((document.getElementById("int-buscar-existente")?.value || "").trim().toLowerCase());
+    const filtradas = matriz.filter(item => {
+        if (!filtro) return true;
+        const bolsa = window.quitarTildes(`${item.medA || ""} ${item.medB || ""} ${item.nivel || ""} ${item.mensaje || ""}`.toLowerCase());
+        return bolsa.includes(filtro);
+    });
+
+    if (contador) contador.textContent = `${filtradas.length} de ${matriz.length} interacciones`;
+
+    if (filtradas.length === 0) {
+        cont.innerHTML = `<div style="text-align:center; padding:18px; color:var(--text-muted); font-size:12px;">No se encontraron interacciones registradas con ese criterio.</div>`;
+        return;
+    }
+
+    const esc = window._escHtmlIntCDSS;
+    cont.innerHTML = filtradas.map(item => {
+        const firma = window.generarFirmaParInteraccion(item.medA, item.medB);
+        const encFirma = encodeURIComponent(firma);
+        const niv = (item.nivel || "CRÍTICA").toUpperCase();
+        const colorNiv = niv.includes("CRÍT") || niv.includes("CRIT")
+            ? "background: rgba(255,82,82,0.18); color: #ff6e6e; border: 1px solid rgba(255,82,82,0.4);"
+            : (niv.includes("ALTA")
+                ? "background: rgba(255,152,0,0.18); color: #ffab00; border: 1px solid rgba(255,152,0,0.4);"
+                : "background: rgba(64,196,255,0.16); color: var(--accent-blue); border: 1px solid rgba(64,196,255,0.4);");
+
+        return `
+            <div class="cat-item-fila" style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; background: rgba(255,255,255,0.04); border: 1px solid var(--glass-border); padding: 9px 12px; border-radius: 8px; font-size: 12px;">
+                <div style="flex: 1; min-width: 0;">
+                    <div style="font-weight: 900; color: var(--text-main); display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                        <span>${esc(item.medA)} <span style="color: #ff9800;">+</span> ${esc(item.medB)}</span>
+                        <span style="font-size: 9.5px; font-weight: 900; padding: 1px 6px; border-radius: 4px; ${colorNiv}">${esc(niv)}</span>
+                    </div>
+                    <div style="font-size: 11px; color: var(--text-muted); margin-top: 3px; line-height: 1.35;">
+                        ${esc(item.mensaje || "Sin descripción clínica")}
+                    </div>
+                </div>
+                <div style="display: flex; gap: 6px; flex-shrink: 0;">
+                    <button type="button" onclick="window.cargarInteraccionParaEditar('${encFirma}')" style="background: rgba(64,196,255,0.15); color: var(--accent-blue); border: 1px solid rgba(64,196,255,0.35); border-radius: 6px; padding: 4px 9px; font-size: 10.5px; font-weight: 800; cursor: pointer;">
+                        EDITAR
+                    </button>
+                    <button type="button" onclick="window.eliminarInteraccionDeMatriz('${encFirma}')" style="background: rgba(255,82,82,0.14); color: var(--accent-red); border: 1px solid rgba(255,82,82,0.35); border-radius: 6px; padding: 4px 8px; font-size: 10.5px; font-weight: 800; cursor: pointer;">
+                        BORRAR
+                    </button>
+                </div>
+            </div>
+        `;
+    }).join("");
+};
+
+window.guardarInteraccionEnMatriz = async function () {
+    if (typeof window.tienePermisoGestionCatalogo === "function" && !window.tienePermisoGestionCatalogo()) return;
+
+    const medA = (document.getElementById("int-med-a")?.value || "").replace(/\s+/g, " ").trim().toUpperCase();
+    const medB = (document.getElementById("int-med-b")?.value || "").replace(/\s+/g, " ").trim().toUpperCase();
+    const nivel = (document.getElementById("int-nivel")?.value || "CRÍTICA").trim().toUpperCase();
+    const mensaje = (document.getElementById("int-mensaje")?.value || "").replace(/\s+/g, " ").trim();
+
+    if (!medA || !medB) {
+        alert("⚠️ Ingrese ambos fármacos (Fármaco A y Fármaco B).");
+        return;
+    }
+    if (window.quitarTildes(medA) === window.quitarTildes(medB)) {
+        alert("⚠️ Fármaco A y Fármaco B deben ser medicamentos distintos.");
+        return;
+    }
+    if (mensaje.length < 5) {
+        alert("⚠️ Ingrese la consecuencia clínica o conducta recomendada para esta interacción.");
+        document.getElementById("int-mensaje")?.focus();
+        return;
+    }
+
+    const btn = document.getElementById("int-btn-guardar");
+    const htmlPrev = btn ? btn.innerHTML : "";
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = `<span class="material-icons-round" style="font-size: 18px; animation: spin 1.2s linear infinite;">sync</span> GUARDANDO EN FIRESTORE...`;
+    }
+
+    try {
+        const refMatriz = doc(window.db, "config_maestra", "matriz_interacciones");
+        const snap = await getDoc(refMatriz);
+        let interacciones = snap.exists() && Array.isArray(snap.data().interacciones) ? [...snap.data().interacciones] : [];
+
+        const firmaNueva = window.generarFirmaParInteraccion(medA, medB);
+        const firmaEditando = window.interaccionEnEdicionFirma;
+
+        const yaExiste = interacciones.some(item => {
+            const f = window.generarFirmaParInteraccion(item.medA, item.medB);
+            return f === firmaNueva && f !== firmaEditando;
+        });
+
+        if (yaExiste) {
+            alert("⚠️ Este par de interacción ya existe en la matriz. Búscalo en la lista inferior para editarlo.");
+            return;
+        }
+
+        const registro = { medA, medB, nivel, mensaje };
+
+        if (firmaEditando) {
+            const idx = interacciones.findIndex(item => window.generarFirmaParInteraccion(item.medA, item.medB) === firmaEditando);
+            if (idx >= 0) interacciones[idx] = registro;
+            else interacciones.push(registro);
+        } else {
+            interacciones.push(registro);
+        }
+
+        interacciones.sort((x, y) => `${x.medA} ${x.medB}`.localeCompare(`${y.medA} ${y.medB}`, "es"));
+
+        await setDoc(refMatriz, { interacciones }, { merge: true });
+        window.datosGlobales.matrizInteracciones = interacciones;
+
+        const accionTxt = firmaEditando ? "actualizada" : "agregada";
+        window.mostrarToastFarmacia(
+            `Interacción <b>${medA} + ${medB}</b> (${nivel}) ${accionTxt} y activa al instante en el CDSS.`,
+            "⚡ Matriz de Interacciones Actualizada"
+        );
+
+        window.limpiarFormularioInteraccion();
+        window.renderizarListaInteraccionesModal();
+
+        // Re-escanear la grilla activa por si el paciente actual ya tiene esta combinación
+        if (typeof window.escanearInteraccionesGlobales === "function") {
+            window.escanearInteraccionesGlobales();
+        }
+    } catch (err) {
+        console.error("Error guardando interacción:", err);
+        alert("❌ Error al guardar interacción en Firestore: " + err.message);
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = htmlPrev || `<span class="material-icons-round" style="font-size: 18px;">cloud_upload</span> GUARDAR INTERACCIÓN EN FIREBASE`;
+        }
+    }
+};
+
+window.eliminarInteraccionDeMatriz = async function (firmaCodificada) {
+    if (typeof window.tienePermisoGestionCatalogo === "function" && !window.tienePermisoGestionCatalogo()) return;
+    const firmaBorrar = decodeURIComponent(firmaCodificada || "");
+    const itemActual = (window.datosGlobales?.matrizInteracciones || []).find(
+        x => window.generarFirmaParInteraccion(x.medA, x.medB) === firmaBorrar
+    );
+    const etiqueta = itemActual ? `${itemActual.medA} + ${itemActual.medB}` : "esta interacción";
+
+    if (!confirm(`⚠️ ¿Eliminar la interacción "${etiqueta}" de la matriz CDSS de todos los usuarios?`)) return;
+
+    try {
+        const refMatriz = doc(window.db, "config_maestra", "matriz_interacciones");
+        const snap = await getDoc(refMatriz);
+        const interacciones = (snap.exists() && Array.isArray(snap.data().interacciones) ? snap.data().interacciones : [])
+            .filter(item => window.generarFirmaParInteraccion(item.medA, item.medB) !== firmaBorrar);
+
+        await setDoc(refMatriz, { interacciones }, { merge: true });
+        window.datosGlobales.matrizInteracciones = interacciones;
+
+        if (window.interaccionEnEdicionFirma === firmaBorrar) {
+            window.limpiarFormularioInteraccion();
+        }
+        window.renderizarListaInteraccionesModal();
+        window.mostrarToastFarmacia(`Se eliminó <b>${etiqueta}</b> de la matriz de interacciones.`, "🗑️ Interacción Eliminada");
+    } catch (err) {
+        alert("❌ Error al eliminar interacción: " + err.message);
+    }
+};
+
+// Enganchar la apertura del Gestor de Arsenal para inyectar y sincronizar las pestañas automáticamente
+if (typeof window.abrirModalGestionCatalogoMeds === "function" && !window._wrapGestorInteracciones) {
+    window._wrapGestorInteracciones = true;
+    const _origAbrirGestorCat = window.abrirModalGestionCatalogoMeds;
+    window.abrirModalGestionCatalogoMeds = function () {
+        _origAbrirGestorCat();
+        window.inyectarPestanaInteraccionesEnGestor();
+        window.limpiarFormularioInteraccion();
+        window.renderizarListaInteraccionesModal();
+        window.cambiarTabGestorArsenal("meds");
+    };
+}
+
+// Actualizar tooltip del botón verde en cabecera cuando se monte
+setTimeout(() => {
+    const btnCat = document.getElementById("btnCatalogoMedsHeader");
+    if (btnCat) btnCat.title = "Gestor de Arsenal e Interacciones CDSS (QF / Admin)";
+}, 1200);
